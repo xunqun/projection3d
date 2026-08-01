@@ -44,16 +44,21 @@ class RoadTileFetcher {
     return '$_zoom/$tx/$ty';
   }
 
+  /// For unit testing only. If set, this client will be used for HTTP requests.
+  static http.Client? httpClientOverride;
+
   /// Returns road polylines (in GeoPoint) within the 3x3 tiles surrounding [lat],[lon].
   static Future<(List<List<GeoPoint>> roads, bool success)> fetchNearbyRoads(
-      double lat, double lon) async {
+      double lat, double lon,
+      {http.Client? client, String? apiKey}) async {
     final (tx, ty) = _latLonToTile(lat, lon, _zoom);
     final allRoads = <List<GeoPoint>>[];
     final futures = <Future<List<List<GeoPoint>>?>>[];
 
     for (int dx = -1; dx <= 1; dx++) {
       for (int dy = -1; dy <= 1; dy++) {
-        futures.add(_fetchSingleTile(tx + dx, ty + dy, _zoom));
+        futures.add(_fetchSingleTile(tx + dx, ty + dy, _zoom,
+            client: client ?? httpClientOverride, apiKey: apiKey));
       }
     }
 
@@ -70,7 +75,8 @@ class RoadTileFetcher {
   }
 
   static Future<List<List<GeoPoint>>?> _fetchSingleTile(
-      int tx, int ty, int z) async {
+      int tx, int ty, int z,
+      {http.Client? client, String? apiKey}) async {
     final key = '$z/$tx/$ty';
 
     // 1. 檢查記憶體快取 (Memory Cache)
@@ -112,12 +118,21 @@ class RoadTileFetcher {
     }
 
     // 3. 快取未命中，從 HERE API 下載
+    final keyToUse = apiKey ?? _apiKey;
     final url =
         'https://vector.hereapi.com/v2/vectortiles/base/mc/$z/$tx/$ty/omv'
-        '?apikey=$_apiKey';
+        '?apikey=$keyToUse';
 
     try {
-      final response = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
+      final httpClient = client ?? http.Client();
+      final shouldCloseClient = client == null && httpClientOverride == null;
+      final response = await httpClient
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 10));
+      if (shouldCloseClient) {
+        httpClient.close();
+      }
+
       if (response.statusCode != 200) {
         print('RoadTileFetcher: HTTP ${response.statusCode} for $key');
         return null;
