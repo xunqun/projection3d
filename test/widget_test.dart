@@ -1,30 +1,27 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
 import 'package:projection3d/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('App launches and switches between 3D and 2D mode', (WidgetTester tester) async {
+    await tester.pumpWidget(const Projection3dDemoApp());
+    await tester.pumpAndSettle();
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    // Verify 2D TopDown title & Segmented buttons are present
+    expect(find.text('2D 俯視地圖'), findsOneWidget);
+    expect(find.text('3D 透視視角'), findsOneWidget);
+    expect(find.text('Zoom 等級：'), findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    // Switch to 3D mode
+    await tester.tap(find.text('3D 透視視角'));
+    await tester.pumpAndSettle();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('點擊次數：0'), findsOneWidget);
+
+    // Tap increment
+    await tester.tap(find.byIcon(Icons.touch_app));
+    await tester.pumpAndSettle();
+
+    expect(find.text('點擊次數：1'), findsOneWidget);
   });
 }

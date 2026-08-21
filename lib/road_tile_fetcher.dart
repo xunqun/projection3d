@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -5,85 +6,176 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'projection3d.dart';
 
-/// Fetches nearby road geometries from Mapbox Vector Tiles.
-/// Results are cached in memory by tile key to avoid repeated API calls.
+/// 表示一個多邊形面特徵（例如水域、建築物、綠地）。
+/// [rings] 第一個元素為外環多邊形頂點，後續元素為內環（洞）頂點。
+class MapFeaturePolygon {
+  final List<List<GeoPoint>> rings;
+  final String? kind;
+  final String? name;
+
+  const MapFeaturePolygon({
+    required this.rings,
+    this.kind,
+    this.name,
+  });
+}
+
+/// 表示一條道路特徵，包含幾何座標點與路名、道路等級屬性。
+class RoadFeature {
+  final List<GeoPoint> points;
+  final String? name;
+  final String? kind;
+  final int sortKey;
+
+  const RoadFeature({
+    required this.points,
+    this.name,
+    this.kind,
+    this.sortKey = 0,
+  });
+}
+
+/// 結構化的向量圖磚資料集，包含路網、水文、建築與土地利用。
+class MapTileData {
+  final List<MapFeaturePolygon> waterPolygons;
+  final List<List<GeoPoint>> waterLines;
+  final List<MapFeaturePolygon> buildingPolygons;
+  final List<MapFeaturePolygon> landusePolygons;
+  final List<RoadFeature> roads;
+
+  const MapTileData({
+    this.waterPolygons = const [],
+    this.waterLines = const [],
+    this.buildingPolygons = const [],
+    this.landusePolygons = const [],
+    this.roads = const [],
+  });
+
+  bool get isEmpty =>
+      waterPolygons.isEmpty &&
+      waterLines.isEmpty &&
+      buildingPolygons.isEmpty &&
+      landusePolygons.isEmpty &&
+      roads.isEmpty;
+
+  MapTileData merge(MapTileData other) {
+    return MapTileData(
+      waterPolygons: [...waterPolygons, ...other.waterPolygons],
+      waterLines: [...waterLines, ...other.waterLines],
+      buildingPolygons: [...buildingPolygons, ...other.buildingPolygons],
+      landusePolygons: [...landusePolygons, ...other.landusePolygons],
+      roads: [...roads, ...other.roads],
+    );
+  }
+}
+
+/// Fetches nearby road and environment geometries from HERE Mapbox Vector Tiles.
+/// Results are cached in memory and persistent disk cache by tile key.
 class RoadTileFetcher {
   static const String _apiKey =
       'ZjbkQ0Gcs3felzVZFzwoO1P7UPaClnauivumM0HZ5ZQ';
-  static const int _zoom = 16;
+  static const int _defaultZoom = 16;
 
-  // Memory cache: "$z/$x/$y" → roads
-  static final Map<String, List<List<GeoPoint>>> _cache = {};
+  // Memory cache for structured tile data: "$z/$x/$y" → MapTileData
+  static final Map<String, MapTileData> _tileDataCache = {};
   static final List<String> _cacheKeys = [];
   static const int _maxCacheSize = 50;
 
   /// For unit testing only. If set, this directory will be used instead of [getTemporaryDirectory].
   static Directory? cacheDirectoryOverride;
 
-  static void _saveToCache(String key, List<List<GeoPoint>> roads) {
-    if (_cache.containsKey(key)) {
+  /// For unit testing only. If set, this client will be used for HTTP requests.
+  static http.Client? httpClientOverride;
+
+  static void _saveToCache(String key, MapTileData data) {
+    if (_tileDataCache.containsKey(key)) {
       _cacheKeys.remove(key);
     }
-    _cache[key] = roads;
+    _tileDataCache[key] = data;
     _cacheKeys.add(key);
     if (_cacheKeys.length > _maxCacheSize) {
       final oldest = _cacheKeys.removeAt(0);
-      _cache.remove(oldest);
+      _tileDataCache.remove(oldest);
     }
   }
 
   static void clearMemoryCache() {
-    _cache.clear();
+    _tileDataCache.clear();
     _cacheKeys.clear();
   }
 
-  /// 回傳 [lat],[lon] 在 zoom=16 下對應的 tile key（格式："z/x/y"）。
-  /// 供外部判斷是否已移入新 tile，決定是否重新抓取。
-  static String tileKeyFor(double lat, double lon) {
-    final (tx, ty) = _latLonToTile(lat, lon, _zoom);
-    return '$_zoom/$tx/$ty';
+  /// 回傳 [lat],[lon] 在 [zoom] 下對應的 tile key（格式："z/x/y"）。
+  static String tileKeyFor(double lat, double lon, [int zoom = _defaultZoom]) {
+    final (tx, ty) = _latLonToTile(lat, lon, zoom);
+    return '$zoom/$tx/$ty';
   }
 
-  /// For unit testing only. If set, this client will be used for HTTP requests.
-  static http.Client? httpClientOverride;
-
-  /// Returns road polylines (in GeoPoint) within the 3x3 tiles surrounding [lat],[lon].
+  /// [相容舊版 3D 視角介面]
+  /// 回傳 [lat],[lon] 周圍 3x3 tiles 的道路 Polyline 清單。
   static Future<(List<List<GeoPoint>> roads, bool success)> fetchNearbyRoads(
       double lat, double lon,
       {http.Client? client, String? apiKey}) async {
-    final (tx, ty) = _latLonToTile(lat, lon, _zoom);
-    final allRoads = <List<GeoPoint>>[];
-    final futures = <Future<List<List<GeoPoint>>?>>[];
+    final (tileData, success) = await fetchNearbyTileData(
+      lat,
+      lon,
+      zoom: _defaultZoom,
+      client: client,
+      apiKey: apiKey,
+    );
+    final roads = tileData.roads.map((r) => r.points).toList();
+    return (roads, success);
+  }
+
+  /// [新版 2D 俯視/完整圖資介面]
+  /// 回傳 [lat],[lon] 周圍 3x3 tiles 的完整結構化資料（路網、水文、建築、土地利用）。
+  static Future<(MapTileData tileData, bool success)> fetchNearbyTileData(
+      double lat, double lon,
+      {int zoom = _defaultZoom,
+      http.Client? client,
+      String? apiKey,
+      bool forceRefresh = false}) async {
+    final (tx, ty) = _latLonToTile(lat, lon, zoom);
+    final futures = <Future<MapTileData?>>[];
 
     for (int dx = -1; dx <= 1; dx++) {
       for (int dy = -1; dy <= 1; dy++) {
-        futures.add(_fetchSingleTile(tx + dx, ty + dy, _zoom,
-            client: client ?? httpClientOverride, apiKey: apiKey));
+        futures.add(_fetchSingleTile(
+          tx + dx,
+          ty + dy,
+          zoom,
+          client: client ?? httpClientOverride,
+          apiKey: apiKey,
+          forceRefresh: forceRefresh,
+        ));
       }
     }
 
     final results = await Future.wait(futures);
     bool success = true;
-    for (final roads in results) {
-      if (roads == null) {
+    var mergedData = const MapTileData();
+
+    for (final data in results) {
+      if (data == null) {
         success = false;
       } else {
-        allRoads.addAll(roads);
+        mergedData = mergedData.merge(data);
       }
     }
-    return (allRoads, success);
+    return (mergedData, success);
   }
 
-  static Future<List<List<GeoPoint>>?> _fetchSingleTile(
+  static Future<MapTileData?> _fetchSingleTile(
       int tx, int ty, int z,
-      {http.Client? client, String? apiKey}) async {
+      {http.Client? client,
+      String? apiKey,
+      bool forceRefresh = false}) async {
     final key = '$z/$tx/$ty';
 
     // 1. 檢查記憶體快取 (Memory Cache)
-    if (_cache.containsKey(key)) {
+    if (!forceRefresh && _tileDataCache.containsKey(key)) {
       _cacheKeys.remove(key);
       _cacheKeys.add(key);
-      return _cache[key]!;
+      return _tileDataCache[key]!;
     }
 
     // 2. 檢查持久化本機檔案快取 (Persistent File Cache)
@@ -99,16 +191,16 @@ class RoadTileFetcher {
       print('RoadTileFetcher: failed to init persistent cache dir: $e');
     }
 
-    if (cacheFile != null && await cacheFile.exists()) {
+    if (!forceRefresh && cacheFile != null && await cacheFile.exists()) {
       try {
         final lastModified = await cacheFile.lastModified();
         final age = DateTime.now().difference(lastModified);
         if (age.inDays < 14) {
           final bodyBytes = await cacheFile.readAsBytes();
-          final roads = _parseMvt(bodyBytes, tx, ty, z);
-          _saveToCache(key, roads);
+          final data = _parseMvt(bodyBytes, tx, ty, z);
+          _saveToCache(key, data);
           print('RoadTileFetcher: loaded $key from persistent cache (age: ${age.inDays} days)');
-          return roads;
+          return data;
         } else {
           print('RoadTileFetcher: persistent cache expired for $key (${age.inDays} days old)');
         }
@@ -138,10 +230,10 @@ class RoadTileFetcher {
         return null;
       }
       final bodyBytes = response.bodyBytes;
-      final roads = _parseMvt(bodyBytes, tx, ty, z);
-      
+      final data = _parseMvt(bodyBytes, tx, ty, z);
+
       // 寫入記憶體與檔案快取
-      _saveToCache(key, roads);
+      _saveToCache(key, data);
       if (cacheFile != null) {
         try {
           await cacheFile.writeAsBytes(bodyBytes);
@@ -151,8 +243,8 @@ class RoadTileFetcher {
         }
       }
 
-      print('RoadTileFetcher: fetched ${roads.length} roads for tile $key');
-      return roads;
+      print('RoadTileFetcher: fetched ${data.roads.length} roads for tile $key');
+      return data;
     } catch (e) {
       print('RoadTileFetcher error for $key: $e');
       return null;
@@ -180,36 +272,21 @@ class RoadTileFetcher {
     return GeoPoint(latRad * 180.0 / pi, lon);
   }
 
-  // ── Minimal Mapbox Vector Tile (protobuf) parser ─────────────────────────
-  //
-  // MVT spec: https://github.com/mapbox/vector-tile-spec
-  //
-  // Tile message:
-  //   field 3 (repeated Layer): length-delimited
-  //
-  // Layer message:
-  //   field 1 (string name)
-  //   field 2 (repeated Feature)
-  //   field 3 (repeated string keys)
-  //   field 4 (repeated Value values)
-  //   field 5 (uint32 extent, default 4096)
-  //
-  // Feature message:
-  //   field 2 (packed uint32 tags)
-  //   field 3 (GeomType): 1=Point, 2=LineString, 3=Polygon
-  //   field 4 (packed uint32 geometry)
-  //
-  // Geometry encoding:
-  //   Each command integer = (count << 3) | cmdId
-  //   cmdId 1 = MoveTo,  params: count × (zigzag dx, zigzag dy)
-  //   cmdId 2 = LineTo,  params: count × (zigzag dx, zigzag dy)
-  //   cmdId 7 = ClosePath, no params
+  // ── Mapbox Vector Tile (protobuf) parser ─────────────────────────────────
 
   static const List<String> _roadLayerNames = ['roads'];
+  static const List<String> _waterLayerNames = ['water', 'waterway'];
+  static const List<String> _buildingLayerNames = ['buildings', 'building'];
+  static const List<String> _landuseLayerNames = ['landuse', 'earth', 'landuse_a'];
 
-  static List<List<GeoPoint>> _parseMvt(
+  static MapTileData _parseMvt(
       Uint8List bytes, int tileX, int tileY, int z) {
-    final roads = <List<GeoPoint>>[];
+    final waterPolygons = <MapFeaturePolygon>[];
+    final waterLines = <List<GeoPoint>>[];
+    final buildingPolygons = <MapFeaturePolygon>[];
+    final landusePolygons = <MapFeaturePolygon>[];
+    final roads = <RoadFeature>[];
+
     final reader = _ProtoReader(bytes);
 
     while (reader.hasMore) {
@@ -220,18 +297,42 @@ class RoadTileFetcher {
       if (fieldNum == 3 && wireType == 2) {
         // Layer
         final layerBytes = reader.readLengthDelimited();
-        final layerRoads =
-            _parseLayer(layerBytes, tileX, tileY, z);
-        roads.addAll(layerRoads);
+        _parseLayer(
+          layerBytes,
+          tileX,
+          tileY,
+          z,
+          waterPolygons: waterPolygons,
+          waterLines: waterLines,
+          buildingPolygons: buildingPolygons,
+          landusePolygons: landusePolygons,
+          roads: roads,
+        );
       } else {
         reader.skipField(wireType);
       }
     }
-    return roads;
+
+    return MapTileData(
+      waterPolygons: waterPolygons,
+      waterLines: waterLines,
+      buildingPolygons: buildingPolygons,
+      landusePolygons: landusePolygons,
+      roads: roads,
+    );
   }
 
-  static List<List<GeoPoint>> _parseLayer(
-      Uint8List bytes, int tileX, int tileY, int z) {
+  static void _parseLayer(
+    Uint8List bytes,
+    int tileX,
+    int tileY,
+    int z, {
+    required List<MapFeaturePolygon> waterPolygons,
+    required List<List<GeoPoint>> waterLines,
+    required List<MapFeaturePolygon> buildingPolygons,
+    required List<MapFeaturePolygon> landusePolygons,
+    required List<RoadFeature> roads,
+  }) {
     String layerName = '';
     int extent = 4096;
     final features = <_RawFeature>[];
@@ -267,48 +368,102 @@ class RoadTileFetcher {
       }
     }
 
-    if (!_roadLayerNames.contains(layerName)) return [];
+    // 1. 路網圖層 (roads)
+    if (_roadLayerNames.contains(layerName)) {
+      for (final f in features) {
+        if (f.geomType != 2) continue; // LineString only
 
-    final roads = <List<GeoPoint>>[];
-    for (final f in features) {
-      if (f.geomType != 2) continue; // LineString only
+        final roadKind = _extractTag(f.tags, keys, values, ['kind', 'type', 'class']);
+        final roadName = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en', 'name_latn', 'name_int']);
+        final sortKeyVal = _extractTag(f.tags, keys, values, ['sort_key', 'layer', 'level']);
+        final sortKey = sortKeyVal != null ? int.tryParse(sortKeyVal) ?? 0 : 0;
 
-      // Extract kind and check if it's a drivable road
-      String? roadKind;
-      for (int i = 0; i < f.tags.length - 1; i += 2) {
-        final keyIdx = f.tags[i];
-        final valIdx = f.tags[i + 1];
-        if (keyIdx < keys.length && valIdx < values.length) {
-          if (keys[keyIdx] == 'kind') {
-            final val = values[valIdx];
-            if (val is String) {
-              roadKind = val;
-            }
-            break;
+        // 濾除不適宜行車之類別以減輕渲染負擔
+        const nonDrivableKinds = {
+          'railway',
+          'ferry',
+          'runway',
+          'taxiway',
+          'pier',
+        };
+
+        if (roadKind != null && nonDrivableKinds.contains(roadKind)) {
+          continue;
+        }
+
+        final lines = _decodeLines(f.geometry, tileX, tileY, z, extent);
+        for (final line in lines) {
+          roads.add(RoadFeature(
+            points: line,
+            name: roadName,
+            kind: roadKind,
+            sortKey: sortKey,
+          ));
+        }
+      }
+      return;
+    }
+
+    // 2. 水文圖層 (water / waterway)
+    if (_waterLayerNames.contains(layerName)) {
+      for (final f in features) {
+        final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
+        final name = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en']);
+
+        if (f.geomType == 3) {
+          // Polygon
+          final polys = _decodePolygons(f.geometry, tileX, tileY, z, extent, kind: kind, name: name);
+          waterPolygons.addAll(polys);
+        } else if (f.geomType == 2) {
+          // LineString
+          final lines = _decodeLines(f.geometry, tileX, tileY, z, extent);
+          waterLines.addAll(lines);
+        }
+      }
+      return;
+    }
+
+    // 3. 建築圖層 (buildings / building)
+    if (_buildingLayerNames.contains(layerName)) {
+      for (final f in features) {
+        if (f.geomType != 3) continue; // Polygon only
+        final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
+        final name = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en']);
+        final polys = _decodePolygons(f.geometry, tileX, tileY, z, extent, kind: kind, name: name);
+        buildingPolygons.addAll(polys);
+      }
+      return;
+    }
+
+    // 4. 土地利用/綠地圖層 (landuse / earth)
+    if (_landuseLayerNames.contains(layerName)) {
+      for (final f in features) {
+        if (f.geomType != 3) continue; // Polygon only
+        final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
+        final name = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en']);
+        final polys = _decodePolygons(f.geometry, tileX, tileY, z, extent, kind: kind, name: name);
+        landusePolygons.addAll(polys);
+      }
+      return;
+    }
+  }
+
+  static String? _extractTag(
+      List<int> tags, List<String> keys, List<dynamic> values, List<String> targetKeys) {
+    for (int i = 0; i < tags.length - 1; i += 2) {
+      final keyIdx = tags[i];
+      final valIdx = tags[i + 1];
+      if (keyIdx < keys.length && valIdx < values.length) {
+        final keyName = keys[keyIdx];
+        if (targetKeys.contains(keyName)) {
+          final val = values[valIdx];
+          if (val != null && val.toString().trim().isNotEmpty) {
+            return val.toString().trim();
           }
         }
       }
-
-      // Filter out non-drivable kinds to reduce rendering overhead
-      const nonDrivableKinds = {
-        'path',
-        'pedestrian',
-        'railway',
-        'ferry',
-        'runway',
-        'taxiway',
-        'pier',
-        'leisure'
-      };
-
-      if (roadKind != null && nonDrivableKinds.contains(roadKind)) {
-        continue;
-      }
-
-      final lines = _decodeGeometry(f.geometry, tileX, tileY, z, extent);
-      roads.addAll(lines);
     }
-    return roads;
+    return null;
   }
 
   static _RawFeature _parseFeature(Uint8List bytes) {
@@ -371,7 +526,9 @@ class RoadTileFetcher {
     return null;
   }
 
-  static List<List<GeoPoint>> _decodeGeometry(
+  // ── Geometry Decoders ───────────────────────────────────────────────────
+
+  static List<List<GeoPoint>> _decodeLines(
       List<int> cmds, int tileX, int tileY, int z, int extent) {
     final lines = <List<GeoPoint>>[];
     List<GeoPoint>? current;
@@ -414,6 +571,67 @@ class RoadTileFetcher {
     }
     if (current != null && current.length >= 2) lines.add(current);
     return lines;
+  }
+
+  static List<MapFeaturePolygon> _decodePolygons(
+      List<int> cmds, int tileX, int tileY, int z, int extent,
+      {String? kind, String? name}) {
+    final polygons = <MapFeaturePolygon>[];
+    final rings = <List<GeoPoint>>[];
+    List<GeoPoint>? currentRing;
+    int cx = 0, cy = 0;
+    int i = 0;
+
+    while (i < cmds.length) {
+      final cmd = cmds[i++];
+      final cmdId = cmd & 0x7;
+      final count = cmd >> 3;
+
+      if (cmdId == 1) {
+        // MoveTo
+        if (currentRing != null && currentRing.length >= 3) {
+          rings.add(currentRing);
+        }
+        currentRing = [];
+        for (int j = 0; j < count; j++) {
+          if (i + 1 >= cmds.length) break;
+          cx += _zigzagDecode(cmds[i++]);
+          cy += _zigzagDecode(cmds[i++]);
+          currentRing.add(_tilePixelToGeoPoint(
+              cx.toDouble(), cy.toDouble(), tileX, tileY, z, extent));
+        }
+      } else if (cmdId == 2) {
+        // LineTo
+        for (int j = 0; j < count; j++) {
+          if (i + 1 >= cmds.length) break;
+          cx += _zigzagDecode(cmds[i++]);
+          cy += _zigzagDecode(cmds[i++]);
+          currentRing?.add(_tilePixelToGeoPoint(
+              cx.toDouble(), cy.toDouble(), tileX, tileY, z, extent));
+        }
+      } else if (cmdId == 7) {
+        // ClosePath
+        if (currentRing != null && currentRing.length >= 2) {
+          if (currentRing.first.lat != currentRing.last.lat ||
+              currentRing.first.lon != currentRing.last.lon) {
+            currentRing.add(currentRing.first);
+          }
+          rings.add(currentRing);
+          currentRing = null;
+        }
+      } else {
+        break;
+      }
+    }
+
+    if (currentRing != null && currentRing.length >= 3) {
+      rings.add(currentRing);
+    }
+
+    if (rings.isNotEmpty) {
+      polygons.add(MapFeaturePolygon(rings: rings, kind: kind, name: name));
+    }
+    return polygons;
   }
 
   static int _zigzagDecode(int n) => (n >> 1) ^ -(n & 1);
@@ -460,7 +678,11 @@ class _ProtoReader {
 
   String readString() {
     final bytes = readLengthDelimited();
-    return String.fromCharCodes(bytes);
+    try {
+      return utf8.decode(bytes, allowMalformed: true);
+    } catch (_) {
+      return String.fromCharCodes(bytes);
+    }
   }
 
   List<int> readPackedVarint() {
