@@ -4,7 +4,20 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'offline_tile_archive.dart';
 import 'projection3d.dart';
+
+/// 圖資來源模式 (Tile Data Source Mode)
+enum TileSourceMode {
+  /// 100% 純離線模式：僅從本地離線圖磚庫 (Offline Tile Archive) 讀取，絕不發送網路請求
+  offlineOnly,
+
+  /// 雲端連線模式：僅透過 HERE Map Tile API 發送 HTTP 請求 (包含本機 L2 檔案快取)
+  onlineHereOnly,
+
+  /// 混合雙軌模式 (預設最佳化)：優先讀取本地離線圖磚庫，若無該圖磚則自動向 HERE 雲端 API 請求
+  hybrid,
+}
 
 /// 表示一個多邊形面特徵（例如水域、建築物、綠地）。
 /// [rings] 第一個元素為外環多邊形頂點，後續元素為內環（洞）頂點。
@@ -69,12 +82,23 @@ class MapTileData {
   }
 }
 
-/// Fetches nearby road and environment geometries from HERE Mapbox Vector Tiles.
+/// Fetches nearby road and environment geometries from Offline Archive and/or HERE Mapbox Vector Tiles.
 /// Results are cached in memory and persistent disk cache by tile key.
 class RoadTileFetcher {
   static const String _apiKey =
       'ZjbkQ0Gcs3felzVZFzwoO1P7UPaClnauivumM0HZ5ZQ';
   static const int _defaultZoom = 16;
+
+  /// 全域預設圖資來源模式（預設為 hybrid 混合優先離線）
+  static TileSourceMode defaultTileSourceMode = TileSourceMode.hybrid;
+
+  /// 本地離線向量圖磚庫（如 CompactMvtArchive 或 MemoryMvtTileArchive）
+  static OfflineTileArchive? offlineArchive;
+
+  /// 設定本地離線向量圖磚庫實例
+  static void setOfflineArchive(OfflineTileArchive? archive) {
+    offlineArchive = archive;
+  }
 
   // Memory cache for structured tile data: "$z/$x/$y" → MapTileData
   static final Map<String, MapTileData> _tileDataCache = {};
@@ -114,13 +138,18 @@ class RoadTileFetcher {
   /// 回傳 [lat],[lon] 周圍 3x3 tiles 的道路 Polyline 清單。
   static Future<(List<List<GeoPoint>> roads, bool success)> fetchNearbyRoads(
       double lat, double lon,
-      {http.Client? client, String? apiKey}) async {
+      {http.Client? client,
+      String? apiKey,
+      TileSourceMode? sourceMode,
+      OfflineTileArchive? customArchive}) async {
     final (tileData, success) = await fetchNearbyTileData(
       lat,
       lon,
       zoom: _defaultZoom,
       client: client,
       apiKey: apiKey,
+      sourceMode: sourceMode,
+      customArchive: customArchive,
     );
     final roads = tileData.roads.map((r) => r.points).toList();
     return (roads, success);
@@ -133,9 +162,13 @@ class RoadTileFetcher {
       {int zoom = _defaultZoom,
       http.Client? client,
       String? apiKey,
+      TileSourceMode? sourceMode,
+      OfflineTileArchive? customArchive,
       bool forceRefresh = false}) async {
     final (tx, ty) = _latLonToTile(lat, lon, zoom);
     final futures = <Future<MapTileData?>>[];
+    final mode = sourceMode ?? defaultTileSourceMode;
+    final archive = customArchive ?? offlineArchive;
 
     for (int dx = -1; dx <= 1; dx++) {
       for (int dy = -1; dy <= 1; dy++) {
@@ -145,6 +178,8 @@ class RoadTileFetcher {
           zoom,
           client: client ?? httpClientOverride,
           apiKey: apiKey,
+          sourceMode: mode,
+          archive: archive,
           forceRefresh: forceRefresh,
         ));
       }
@@ -168,6 +203,8 @@ class RoadTileFetcher {
       int tx, int ty, int z,
       {http.Client? client,
       String? apiKey,
+      TileSourceMode sourceMode = TileSourceMode.hybrid,
+      OfflineTileArchive? archive,
       bool forceRefresh = false}) async {
     final key = '$z/$tx/$ty';
 
@@ -178,7 +215,32 @@ class RoadTileFetcher {
       return _tileDataCache[key]!;
     }
 
-    // 2. 檢查持久化本機檔案快取 (Persistent File Cache)
+    // 2. 若模式包含離線檢索 (hybrid 或 offlineOnly)，優先從本地離線圖磚庫查詢
+    if (sourceMode != TileSourceMode.onlineHereOnly && archive != null) {
+      try {
+        final offlineBytes = await archive.getTile(z, tx, ty);
+        if (offlineBytes != null && offlineBytes.isNotEmpty) {
+          final data = _parseMvt(offlineBytes, tx, ty, z);
+          _saveToCache(key, data);
+          print('RoadTileFetcher: loaded $key from Offline Archive (${data.roads.length} roads)');
+          return data;
+        }
+      } catch (e) {
+        print('RoadTileFetcher: failed reading $key from Offline Archive: $e');
+      }
+
+      // 若為 offlineOnly 且離線庫中無該圖磚，直接回傳空資料（不發送網路請求）
+      if (sourceMode == TileSourceMode.offlineOnly) {
+        print('RoadTileFetcher: $key not found in Offline Archive (offlineOnly mode)');
+        return const MapTileData();
+      }
+    } else if (sourceMode == TileSourceMode.offlineOnly) {
+      // offlineOnly 但未設定離線圖資庫
+      print('RoadTileFetcher: offlineOnly mode active but no Offline Archive configured');
+      return const MapTileData();
+    }
+
+    // 3. 檢查持久化本機檔案快取 (Persistent File Cache)
     File? cacheFile;
     try {
       final tempDir = cacheDirectoryOverride ?? await getTemporaryDirectory();
@@ -209,7 +271,7 @@ class RoadTileFetcher {
       }
     }
 
-    // 3. 快取未命中，從 HERE API 下載
+    // 4. 快取與離線庫皆未命中，從 HERE 雲端 API 下載
     final keyToUse = apiKey ?? _apiKey;
     final url =
         'https://vector.hereapi.com/v2/vectortiles/base/mc/$z/$tx/$ty/omv'
@@ -243,7 +305,7 @@ class RoadTileFetcher {
         }
       }
 
-      print('RoadTileFetcher: fetched ${data.roads.length} roads for tile $key');
+      print('RoadTileFetcher: fetched ${data.roads.length} roads for tile $key from HERE API');
       return data;
     } catch (e) {
       print('RoadTileFetcher error for $key: $e');

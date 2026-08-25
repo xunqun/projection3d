@@ -3,10 +3,12 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
-import 'package:projection3d/canvas3d_widget.dart';
 import 'package:share_plus/share_plus.dart';
+import 'canvas3d_widget.dart';
+import 'offline_tile_archive.dart';
 import 'projection3d.dart';
 import 'road_tile_fetcher.dart';
 import 'top_down_canvas.dart';
@@ -86,6 +88,7 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
   // 2D 控制選項
   int _selectedZoom = 16;
   MapThemeMode _selectedTheme = MapThemeMode.dark;
+  TileSourceMode _selectedSourceMode = TileSourceMode.hybrid;
   double _heading = 90.0;
   bool _autoHeading = true;
   bool _showWater = true;
@@ -99,19 +102,36 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
   @override
   void initState() {
     super.initState();
-    _loadTileData();
+    _initOfflineArchiveAndLoad();
+  }
+
+  Future<void> _initOfflineArchiveAndLoad() async {
+    try {
+      final byteData = await rootBundle.load('assets/maps/taiwan_minimal.mvta');
+      final bytes = byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+      final archive = CompactMvtArchive.fromBytes(bytes);
+      RoadTileFetcher.setOfflineArchive(archive);
+      print('RoadTileFetcher: successfully loaded embedded offline archive with ${archive.tileCount} tiles');
+    } catch (e) {
+      print('RoadTileFetcher: no embedded offline archive in assets ($e)');
+    }
+    await _loadTileData();
   }
 
   Future<void> _loadTileData({bool forceRefresh = false}) async {
     setState(() {
       _isLoading = true;
-      _statusMessage = '正在請求 Zoom $_selectedZoom 向量圖磚...';
+      _statusMessage = '正在請求 Zoom $_selectedZoom 圖磚 [${_sourceModeLabel(_selectedSourceMode)}]...';
     });
 
     final (tileData, success) = await RoadTileFetcher.fetchNearbyTileData(
       _camera.lat,
       _camera.lon,
       zoom: _selectedZoom,
+      sourceMode: _selectedSourceMode,
       forceRefresh: forceRefresh,
     );
 
@@ -121,9 +141,20 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
         _tileData = tileData;
         _nearbyRoads = tileData.roads.map((r) => r.points).toList();
         _statusMessage = success
-            ? '已載入 ${tileData.roads.length} 條道路、${tileData.buildingPolygons.length} 棟建築、${tileData.waterPolygons.length} 處水文 (Zoom $_selectedZoom)'
+            ? '已載入 ${tileData.roads.length} 條道路、${tileData.buildingPolygons.length} 棟建築、${tileData.waterPolygons.length} 處水文 (Zoom $_selectedZoom | ${_sourceModeLabel(_selectedSourceMode)})'
             : '圖磚載入失敗，已顯示快取/空資料';
       });
+    }
+  }
+
+  String _sourceModeLabel(TileSourceMode mode) {
+    switch (mode) {
+      case TileSourceMode.hybrid:
+        return '⚡ 混合模式';
+      case TileSourceMode.offlineOnly:
+        return '📦 本地離線';
+      case TileSourceMode.onlineHereOnly:
+        return '☁️ HERE 雲端';
     }
   }
 
@@ -476,6 +507,45 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
 
               // 3. 控制面板 (依視角顯示不同參數)
               if (_viewMode == ViewMode.topDown2d) ...[
+                // 圖資來源選擇器 (混合 vs 離線 vs 雲端)
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    const Text('圖資來源：', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    SegmentedButton<TileSourceMode>(
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      segments: const [
+                        ButtonSegment(
+                          value: TileSourceMode.hybrid,
+                          label: Text('⚡ 混合 (Hybrid)'),
+                        ),
+                        ButtonSegment(
+                          value: TileSourceMode.offlineOnly,
+                          label: Text('📦 本地離線'),
+                        ),
+                        ButtonSegment(
+                          value: TileSourceMode.onlineHereOnly,
+                          label: Text('☁️ HERE 雲端'),
+                        ),
+                      ],
+                      selected: {_selectedSourceMode},
+                      onSelectionChanged: (set) {
+                        setState(() {
+                          _selectedSourceMode = set.first;
+                        });
+                        _loadTileData();
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
                 // 主題配色選擇器 (暗色 HUD vs 亮色暖沙)
                 Wrap(
                   alignment: WrapAlignment.center,
