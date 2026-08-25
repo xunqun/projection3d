@@ -86,9 +86,9 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
   String _statusMessage = '載入中...';
 
   // 2D 控制選項
-  int _selectedZoom = 16;
+  int _selectedZoom = 14;
   MapThemeMode _selectedTheme = MapThemeMode.dark;
-  TileSourceMode _selectedSourceMode = TileSourceMode.hybrid;
+  TileSourceMode _selectedSourceMode = TileSourceMode.offlineOnly;
   double _heading = 90.0;
   bool _autoHeading = true;
   bool _showWater = true;

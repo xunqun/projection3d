@@ -89,7 +89,7 @@ class RoadTileFetcher {
       'ZjbkQ0Gcs3felzVZFzwoO1P7UPaClnauivumM0HZ5ZQ';
   static const int _defaultZoom = 16;
 
-  /// 全域預設圖資來源模式（預設為 hybrid 混合優先離線）
+  /// 全域預設圖資來源模式（預設為 hybrid 優先檢索離線庫，未命中則請求雲端）
   static TileSourceMode defaultTileSourceMode = TileSourceMode.hybrid;
 
   /// 本地離線向量圖磚庫（如 CompactMvtArchive 或 MemoryMvtTileArchive）
@@ -218,12 +218,38 @@ class RoadTileFetcher {
     // 2. 若模式包含離線檢索 (hybrid 或 offlineOnly)，優先從本地離線圖磚庫查詢
     if (sourceMode != TileSourceMode.onlineHereOnly && archive != null) {
       try {
-        final offlineBytes = await archive.getTile(z, tx, ty);
+        // 2.1 精確圖磚查詢
+        var offlineBytes = await archive.getTile(z, tx, ty);
         if (offlineBytes != null && offlineBytes.isNotEmpty) {
           final data = _parseMvt(offlineBytes, tx, ty, z);
           _saveToCache(key, data);
           print('RoadTileFetcher: loaded $key from Offline Archive (${data.roads.length} roads)');
           return data;
+        }
+
+        // 2.2 超縮放查詢 (Overzooming): 當請求高 Zoom (如 16, 17) 但離線庫僅收錄至 Z15 時，自動向上檢索父圖磚向量資料
+        if (z > 14) {
+          for (int parentZ = z - 1; parentZ >= 14; parentZ--) {
+            final shift = z - parentZ;
+            final ptx = tx >> shift;
+            final pty = ty >> shift;
+            final parentKey = '$parentZ/$ptx/$pty';
+
+            if (_tileDataCache.containsKey(parentKey)) {
+              final parentData = _tileDataCache[parentKey]!;
+              _saveToCache(key, parentData);
+              return parentData;
+            }
+
+            final pBytes = await archive.getTile(parentZ, ptx, pty);
+            if (pBytes != null && pBytes.isNotEmpty) {
+              final parentData = _parseMvt(pBytes, ptx, pty, parentZ);
+              _saveToCache(parentKey, parentData);
+              _saveToCache(key, parentData);
+              print('RoadTileFetcher: loaded $key via Overzooming from $parentKey (${parentData.roads.length} roads)');
+              return parentData;
+            }
+          }
         }
       } catch (e) {
         print('RoadTileFetcher: failed reading $key from Offline Archive: $e');
@@ -336,10 +362,10 @@ class RoadTileFetcher {
 
   // ── Mapbox Vector Tile (protobuf) parser ─────────────────────────────────
 
-  static const List<String> _roadLayerNames = ['roads'];
-  static const List<String> _waterLayerNames = ['water', 'waterway'];
+  static const List<String> _roadLayerNames = ['roads', 'transportation', 'transportation_name'];
+  static const List<String> _waterLayerNames = ['water', 'waterway', 'ocean'];
   static const List<String> _buildingLayerNames = ['buildings', 'building'];
-  static const List<String> _landuseLayerNames = ['landuse', 'earth', 'landuse_a'];
+  static const List<String> _landuseLayerNames = ['landuse', 'earth', 'landuse_a', 'landcover', 'park'];
 
   static MapTileData _parseMvt(
       Uint8List bytes, int tileX, int tileY, int z) {
@@ -436,7 +462,18 @@ class RoadTileFetcher {
         if (f.geomType != 2) continue; // LineString only
 
         final roadKind = _extractTag(f.tags, keys, values, ['kind', 'type', 'class']);
-        final roadName = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en', 'name_latn', 'name_int']);
+        final roadName = _extractTag(f.tags, keys, values, [
+          'name:zh',
+          'name:zh-Hant',
+          'name:zh-TW',
+          'name_zh',
+          'name:nonlatin',
+          'name',
+          'name_int',
+          'name:en',
+          'name_en',
+          'name:latin',
+        ]);
         final sortKeyVal = _extractTag(f.tags, keys, values, ['sort_key', 'layer', 'level']);
         final sortKey = sortKeyVal != null ? int.tryParse(sortKeyVal) ?? 0 : 0;
 
@@ -470,7 +507,15 @@ class RoadTileFetcher {
     if (_waterLayerNames.contains(layerName)) {
       for (final f in features) {
         final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
-        final name = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en']);
+        final name = _extractTag(f.tags, keys, values, [
+          'name:zh',
+          'name:zh-Hant',
+          'name:zh-TW',
+          'name_zh',
+          'name:nonlatin',
+          'name',
+          'name:en',
+        ]);
 
         if (f.geomType == 3) {
           // Polygon
@@ -490,7 +535,15 @@ class RoadTileFetcher {
       for (final f in features) {
         if (f.geomType != 3) continue; // Polygon only
         final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
-        final name = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en']);
+        final name = _extractTag(f.tags, keys, values, [
+          'name:zh',
+          'name:zh-Hant',
+          'name:zh-TW',
+          'name_zh',
+          'name:nonlatin',
+          'name',
+          'name:en',
+        ]);
         final polys = _decodePolygons(f.geometry, tileX, tileY, z, extent, kind: kind, name: name);
         buildingPolygons.addAll(polys);
       }
@@ -502,7 +555,15 @@ class RoadTileFetcher {
       for (final f in features) {
         if (f.geomType != 3) continue; // Polygon only
         final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
-        final name = _extractTag(f.tags, keys, values, ['name:zh', 'name', 'name:en']);
+        final name = _extractTag(f.tags, keys, values, [
+          'name:zh',
+          'name:zh-Hant',
+          'name:zh-TW',
+          'name_zh',
+          'name:nonlatin',
+          'name',
+          'name:en',
+        ]);
         final polys = _decodePolygons(f.geometry, tileX, tileY, z, extent, kind: kind, name: name);
         landusePolygons.addAll(polys);
       }
@@ -512,15 +573,17 @@ class RoadTileFetcher {
 
   static String? _extractTag(
       List<int> tags, List<String> keys, List<dynamic> values, List<String> targetKeys) {
-    for (int i = 0; i < tags.length - 1; i += 2) {
-      final keyIdx = tags[i];
-      final valIdx = tags[i + 1];
-      if (keyIdx < keys.length && valIdx < values.length) {
-        final keyName = keys[keyIdx];
-        if (targetKeys.contains(keyName)) {
-          final val = values[valIdx];
-          if (val != null && val.toString().trim().isNotEmpty) {
-            return val.toString().trim();
+    // 依據 targetKeys 的優先順序（例如優先取 name:zh，次之取 name，最後才是 name:en）
+    for (final targetKey in targetKeys) {
+      for (int i = 0; i < tags.length - 1; i += 2) {
+        final keyIdx = tags[i];
+        final valIdx = tags[i + 1];
+        if (keyIdx < keys.length && valIdx < values.length) {
+          if (keys[keyIdx] == targetKey) {
+            final val = values[valIdx];
+            if (val != null && val.toString().trim().isNotEmpty) {
+              return val.toString().trim();
+            }
           }
         }
       }
