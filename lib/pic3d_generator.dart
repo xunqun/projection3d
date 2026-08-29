@@ -58,7 +58,11 @@ class Pic3DGenerator {
     imgFuture.then((image) {
       image.toByteData(format: ImageByteFormat.png).then((byteData) async {
         if (byteData == null) return;
-        final jpgBytes = await painter.encodeJpgFromPng(byteData.buffer.asUint8List());
+        final jpgBytes = await painter.encodeJpgFromPng(
+          byteData.buffer.asUint8List(),
+          width: size.width.toInt(),
+          height: size.height.toInt(),
+        );
 
         // 1. BLE callback（原有邏輯）
         drawCallback?.call(jpgBytes);
@@ -127,9 +131,11 @@ class _MyPainter extends CustomPainter {
     canvas.restore();
   }
 
-  Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes) async {
+  Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes, {int? width, int? height}) async {
     final image = img.decodeImage(pngBytes)!;
-    return Uint8List.fromList(img.encodeJpg(image));
+    // 當解析度為 432x272 時不壓縮 JPG 品質（品質設為 100）
+    final int quality = (width == 432 && height == 272) ? 100 : 80;
+    return Uint8List.fromList(img.encodeJpg(image, quality: quality));
   }
 
   @override

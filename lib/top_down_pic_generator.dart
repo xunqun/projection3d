@@ -82,7 +82,11 @@ class TopDownPicGenerator {
         final decodedImg = img.decodeImage(rawPngBytes);
         if (decodedImg == null) return;
 
-        final jpgBytes = Uint8List.fromList(img.encodeJpg(decodedImg, quality: 80));
+        final int w = size.width.toInt();
+        final int h = size.height.toInt();
+        // 當解析度為 432x272 時不壓縮 JPG 品質（品質設為 100）
+        final int quality = (w == 432 && h == 272) ? 100 : 80;
+        final jpgBytes = Uint8List.fromList(img.encodeJpg(decodedImg, quality: quality));
 
         // 1. 外部傳輸 callback (BLE / WiFi)
         drawCallback?.call(jpgBytes);

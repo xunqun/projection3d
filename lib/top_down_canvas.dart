@@ -547,8 +547,8 @@ class TopDownCanvas {
     final placedBoxes = <Rect>[];
     final textStyle = TextStyle(
       color: theme.labelText,
-      fontSize: 10,
-      fontWeight: FontWeight.w600,
+      fontSize: 13,
+      fontWeight: FontWeight.bold,
       fontFamily: 'sans-serif',
     );
 
@@ -568,7 +568,7 @@ class TopDownCanvas {
       );
       textPainter.layout();
 
-      final boxWidth = textPainter.width + 10.0;
+      final boxWidth = textPainter.width + 12.0;
       final boxHeight = textPainter.height + 6.0;
       final boxRect = Rect.fromCenter(
         center: cand.screenPos,
@@ -589,14 +589,14 @@ class TopDownCanvas {
       if (collision) continue;
 
       // 繪製背景膠囊
-      final rrect = RRect.fromRectAndRadius(boxRect, const Radius.circular(3.0));
+      final rrect = RRect.fromRectAndRadius(boxRect, const Radius.circular(4.0));
       canvas.drawRRect(rrect, bgPaint);
       canvas.drawRRect(rrect, borderPaint);
 
       // 繪製文字
       textPainter.paint(
         canvas,
-        Offset(boxRect.left + 5.0, boxRect.top + 3.0),
+        Offset(boxRect.left + 6.0, boxRect.top + 3.0),
       );
 
       placedBoxes.add(boxRect);
@@ -821,12 +821,12 @@ class TopDownCanvas {
 
     for (final cand in candidates) {
       final text = cand.name;
-      double estimatedWidth = 10.0;
+      double estimatedWidth = 12.0;
       for (final rune in text.runes) {
-        estimatedWidth += rune > 255 ? 10.0 : 6.5;
+        estimatedWidth += rune > 255 ? 13.0 : 8.0;
       }
       final boxWidth = estimatedWidth;
-      const boxHeight = 16.0;
+      const boxHeight = 20.0;
       final boxRect = Rect.fromCenter(
         center: cand.screenPos,
         width: boxWidth,
@@ -846,14 +846,14 @@ class TopDownCanvas {
       placedBoxes.add(boxRect);
 
       buf.write(
-        '<rect x="${f(boxRect.left)}" y="${f(boxRect.top)}" width="${f(boxRect.width)}" height="${f(boxRect.height)}" rx="3" fill="${theme.svgLabelBgHex}" fill-opacity="${theme.svgLabelBgOpacity}" stroke="${theme.svgLabelBorderHex}" stroke-width="0.8"/>',
+        '<rect x="${f(boxRect.left)}" y="${f(boxRect.top)}" width="${f(boxRect.width)}" height="${f(boxRect.height)}" rx="4" fill="${theme.svgLabelBgHex}" fill-opacity="${theme.svgLabelBgOpacity}" stroke="${theme.svgLabelBorderHex}" stroke-width="0.8"/>',
       );
       final escapedText = text
           .replaceAll('&', '&amp;')
           .replaceAll('<', '&lt;')
           .replaceAll('>', '&gt;');
       buf.write(
-        '<text x="${f(boxRect.center.dx)}" y="${f(boxRect.center.dy + 3.5)}" fill="${theme.svgLabelTextHex}" font-size="10" font-family="sans-serif" font-weight="bold" text-anchor="middle">$escapedText</text>',
+        '<text x="${f(boxRect.center.dx)}" y="${f(boxRect.center.dy + 4.5)}" fill="${theme.svgLabelTextHex}" font-size="13" font-family="sans-serif" font-weight="bold" text-anchor="middle">$escapedText</text>',
       );
     }
   }
