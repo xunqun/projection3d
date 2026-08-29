@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui';
 import 'package:image/image.dart' as img;
+import 'navi_guidance_info.dart';
 import 'projection3d.dart';
 import 'road_tile_fetcher.dart';
 import 'top_down_canvas.dart';
@@ -47,6 +48,7 @@ class TopDownPicGenerator {
     bool showLanduse = true,
     MapThemeMode themeMode = MapThemeMode.dark,
     TopDownMapTheme? customTheme,
+    NaviGuidanceInfo? guidanceInfo,
   }) {
     final topDownCanvas = TopDownCanvas(
       currentPosition: currentPosition,
@@ -65,6 +67,7 @@ class TopDownPicGenerator {
       showLanduse: showLanduse,
       themeMode: themeMode,
       customTheme: customTheme,
+      guidanceInfo: guidanceInfo,
     );
 
     final recorder = PictureRecorder();

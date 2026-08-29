@@ -1,6 +1,8 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'navi_guidance_info.dart';
+import 'navi_guidance_painter.dart';
 import 'projection3d.dart';
 import 'road_tile_fetcher.dart';
 
@@ -103,8 +105,8 @@ class TopDownMapTheme {
     labelBg: Color(0xE61C1917),
     labelBorder: Color(0xFF57534E),
     labelText: Color(0xFFF5EDE8),
-    markerOuter: Color(0xFFEA580C),
-    markerInner: Color(0xFFFFFBF8),
+    markerOuter: Color(0xFFEF4444),
+    markerInner: Color(0xFFEF4444),
     svgBgHex: '#000000',
     svgLanduseHex: '#141F16',
     svgWaterHex: '#132230',
@@ -119,8 +121,8 @@ class TopDownMapTheme {
     svgLabelBgOpacity: 0.9,
     svgLabelBorderHex: '#57534E',
     svgLabelTextHex: '#F5EDE8',
-    svgMarkerOuterHex: '#EA580C',
-    svgMarkerInnerHex: '#FFFBF8',
+    svgMarkerOuterHex: '#EF4444',
+    svgMarkerInnerHex: '#EF4444',
   );
 
   /// ☀️ 亮色暖沙主題 (Light Warm Stone & Amber Theme)
@@ -138,8 +140,8 @@ class TopDownMapTheme {
     labelBg: Color(0xF2FFFFFF),
     labelBorder: Color(0xFFD6D3D1),
     labelText: Color(0xFF1C1917),
-    markerOuter: Color(0xFFEA580C),
-    markerInner: Color(0xFFFFFFFF),
+    markerOuter: Color(0xFFEF4444),
+    markerInner: Color(0xFFEF4444),
     svgBgHex: '#F5F3EF',
     svgLanduseHex: '#E2EBE4',
     svgWaterHex: '#D0E1ED',
@@ -154,8 +156,8 @@ class TopDownMapTheme {
     svgLabelBgOpacity: 0.95,
     svgLabelBorderHex: '#D6D3D1',
     svgLabelTextHex: '#1C1917',
-    svgMarkerOuterHex: '#EA580C',
-    svgMarkerInnerHex: '#FFFFFF',
+    svgMarkerOuterHex: '#EF4444',
+    svgMarkerInnerHex: '#EF4444',
   );
 
   static TopDownMapTheme fromMode(MapThemeMode mode) {
@@ -186,6 +188,7 @@ class TopDownCanvas {
   final bool showLanduse;
   final MapThemeMode themeMode;
   final TopDownMapTheme theme;
+  final NaviGuidanceInfo? guidanceInfo;
 
   TopDownCanvas({
     required this.currentPosition,
@@ -204,6 +207,7 @@ class TopDownCanvas {
     this.showLanduse = true,
     this.themeMode = MapThemeMode.dark,
     TopDownMapTheme? customTheme,
+    this.guidanceInfo,
   })  : theme = customTheme ?? TopDownMapTheme.fromMode(themeMode),
         meterRange = meterRange ?? (250.0 * pow(2, 16 - zoom).toDouble());
 
@@ -311,7 +315,17 @@ class TopDownCanvas {
     // 8. 自車位置標記 (置於底部中央正指向正上方之立體箭頭)
     drawMarker(canvas);
 
-    // 9. Debug 序號
+    // 9. 導航指引卡片 (置於頂部，若有導航資訊則繪製)
+    if (guidanceInfo != null) {
+      NaviGuidancePainter.drawNaviGuidance(
+        canvas,
+        size,
+        guidanceInfo!,
+        isDarkTheme: themeMode == MapThemeMode.dark,
+      );
+    }
+
+    // 10. Debug 序號
     drawDebugSeq(canvas);
 
     canvas.restore();
@@ -519,7 +533,7 @@ class TopDownCanvas {
           .toList();
       if (screenPts.length < 2) continue;
 
-      // 尋找在螢幕範圍內最靠近中點的線段
+      // 尋找在螢幕範圍內的所有線段中點候選
       for (int i = 0; i < screenPts.length - 1; i++) {
         final p1 = screenPts[i];
         final p2 = screenPts[i + 1];
@@ -536,15 +550,36 @@ class TopDownCanvas {
           screenPos: mid,
           distanceToVehicle: dist,
         ));
-        break; // 每條路取一個代表性位置
       }
     }
 
     // 2. 按距離排序：越靠近車輛越優先繪製
     candidates.sort((a, b) => a.distanceToVehicle.compareTo(b.distanceToVehicle));
 
-    // 3. 碰撞檢測與繪製
-    final placedBoxes = <Rect>[];
+    // 3. 碰撞檢測與繪製 (預先將自車標記與頂部 HUD 卡片納入避讓區域)
+    final vehicleObstacle = Rect.fromCenter(
+      center: vehicleScreen,
+      width: 48.0, // 自車三角形箭頭標記避讓安全寬度
+      height: 48.0, // 自車三角形箭頭標記避讓安全高度
+    );
+    final placedBoxes = <Rect>[vehicleObstacle];
+
+    if (guidanceInfo != null) {
+      final double marginH = max(6.0, screenSize.width * 0.025);
+      final double marginT = max(6.0, screenSize.height * 0.025);
+      final double cardWidth = screenSize.width - marginH * 2;
+      final double cardHeight = min(64.0, max(48.0, screenSize.height * 0.22));
+      final hudCardObstacle = Rect.fromLTWH(
+        marginH - 2.0,
+        marginT - 2.0,
+        cardWidth + 4.0,
+        cardHeight + 4.0,
+      );
+      placedBoxes.add(hudCardObstacle);
+    }
+
+    final placedRoadNames = <String>{};
+
     final textStyle = TextStyle(
       color: theme.labelText,
       fontSize: 13,
@@ -562,6 +597,9 @@ class TopDownCanvas {
       ..style = PaintingStyle.stroke;
 
     for (final cand in candidates) {
+      // 避免同名道路重複放置多個標籤
+      if (placedRoadNames.contains(cand.name)) continue;
+
       final textPainter = TextPainter(
         text: TextSpan(text: cand.name, style: textStyle),
         textDirection: TextDirection.ltr,
@@ -584,7 +622,7 @@ class TopDownCanvas {
         continue;
       }
 
-      // 檢查是否與已放置的路名碰撞 (外擴 4px 保留間距)
+      // 檢查是否與已放置的路名、自車箭頭標記或頂部 HUD 碰撞 (外擴 4px 保留間距)
       final collision = placedBoxes.any((b) => b.overlaps(boxRect.inflate(4.0)));
       if (collision) continue;
 
@@ -600,40 +638,36 @@ class TopDownCanvas {
       );
 
       placedBoxes.add(boxRect);
+      placedRoadNames.add(cand.name);
     }
   }
 
-  /// 繪製自車位置標記（位於底中正指向正上方之立體箭頭）
+  /// 繪製自車位置標記（紅色填滿之幾何箭頭標記）
   void drawMarker(Canvas canvas) {
     final center = Offset(
       screenSize.width / 2.0,
       screenSize.height * anchorYRatio,
     );
 
-    void drawArrow(double size, Color color) {
-      final tip = Offset(center.dx, center.dy - size * 0.9);
-      final left = Offset(center.dx - size * 0.65, center.dy + size * 0.65);
-      final right = Offset(center.dx + size * 0.65, center.dy + size * 0.65);
-      final notch = Offset(center.dx, center.dy + size * 0.25);
+    const double size = 15.0;
+    final tip = Offset(center.dx, center.dy - size * 0.9);
+    final left = Offset(center.dx - size * 0.65, center.dy + size * 0.65);
+    final right = Offset(center.dx + size * 0.65, center.dy + size * 0.65);
+    final notch = Offset(center.dx, center.dy + size * 0.25);
 
-      final path = Path()
-        ..moveTo(tip.dx, tip.dy)
-        ..lineTo(right.dx, right.dy)
-        ..lineTo(notch.dx, notch.dy)
-        ..lineTo(left.dx, left.dy)
-        ..close();
+    final path = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(right.dx, right.dy)
+      ..lineTo(notch.dx, notch.dy)
+      ..lineTo(left.dx, left.dy)
+      ..close();
 
-      final paint = Paint()
-        ..color = color
-        ..style = PaintingStyle.fill
-        ..isAntiAlias = true;
+    final paint = Paint()
+      ..color = const Color(0xFFEF4444) // 紅色填滿
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
 
-      canvas.drawPath(path, paint);
-    }
-
-    // 雙層箭頭：外層橘紅，內層白
-    drawArrow(15.0, theme.markerOuter);
-    drawArrow(10.5, theme.markerInner);
+    canvas.drawPath(path, paint);
   }
 
   /// 繪製 Debug 序號
@@ -760,12 +794,11 @@ class TopDownCanvas {
       _svgRoadNames(buf);
     }
 
-    // 7. 自車箭頭
+    // 7. 自車箭頭 (紅色填滿)
     final cx = w / 2.0;
     final cy = h * anchorYRatio;
     final f = _fmt;
     buf.write('<g fill="${theme.svgMarkerOuterHex}"><polygon points="${f(cx)},${f(cy - 13.5)} ${f(cx + 9.75)},${f(cy + 9.75)} ${f(cx)},${f(cy + 3.75)} ${f(cx - 9.75)},${f(cy + 9.75)}"/></g>');
-    buf.write('<g fill="${theme.svgMarkerInnerHex}"><polygon points="${f(cx)},${f(cy - 9.45)} ${f(cx + 6.8)},${f(cy + 6.8)} ${f(cx)},${f(cy + 2.6)} ${f(cx - 6.8)},${f(cy + 6.8)}"/></g>');
 
     if (kDebugMode) {
       final seqStr = getAndIncrementDebugSeq().toString().padLeft(2, '0');
@@ -810,16 +843,38 @@ class TopDownCanvas {
           screenPos: mid,
           distanceToVehicle: dist,
         ));
-        break;
       }
     }
 
     candidates.sort((a, b) => a.distanceToVehicle.compareTo(b.distanceToVehicle));
 
-    final placedBoxes = <Rect>[];
+    final vehicleObstacle = Rect.fromCenter(
+      center: vehicleScreen,
+      width: 48.0,
+      height: 48.0,
+    );
+    final placedBoxes = <Rect>[vehicleObstacle];
+
+    if (guidanceInfo != null) {
+      final double marginH = max(6.0, screenSize.width * 0.025);
+      final double marginT = max(6.0, screenSize.height * 0.025);
+      final double cardWidth = screenSize.width - marginH * 2;
+      final double cardHeight = min(64.0, max(48.0, screenSize.height * 0.22));
+      final hudCardObstacle = Rect.fromLTWH(
+        marginH - 2.0,
+        marginT - 2.0,
+        cardWidth + 4.0,
+        cardHeight + 4.0,
+      );
+      placedBoxes.add(hudCardObstacle);
+    }
+
+    final placedRoadNames = <String>{};
     final f = _fmt;
 
     for (final cand in candidates) {
+      if (placedRoadNames.contains(cand.name)) continue;
+
       final text = cand.name;
       double estimatedWidth = 12.0;
       for (final rune in text.runes) {
@@ -844,6 +899,7 @@ class TopDownCanvas {
       if (collision) continue;
 
       placedBoxes.add(boxRect);
+      placedRoadNames.add(cand.name);
 
       buf.write(
         '<rect x="${f(boxRect.left)}" y="${f(boxRect.top)}" width="${f(boxRect.width)}" height="${f(boxRect.height)}" rx="4" fill="${theme.svgLabelBgHex}" fill-opacity="${theme.svgLabelBgOpacity}" stroke="${theme.svgLabelBorderHex}" stroke-width="0.8"/>',

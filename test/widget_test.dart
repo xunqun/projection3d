@@ -16,12 +16,7 @@ void main() {
     await tester.tap(find.text('3D 透視視角'));
     await tester.pumpAndSettle();
 
-    expect(find.text('點擊次數：0'), findsOneWidget);
-
-    // Tap increment
-    await tester.tap(find.byIcon(Icons.touch_app));
-    await tester.pumpAndSettle();
-
-    expect(find.text('點擊次數：1'), findsOneWidget);
+    expect(find.text('3D 透視視角'), findsOneWidget);
+    expect(find.text('導航指引 (HUD Overlay)'), findsOneWidget);
   });
 }

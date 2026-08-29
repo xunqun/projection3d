@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'navi_guidance_info.dart';
+import 'navi_guidance_painter.dart';
 import 'projection3d.dart';
 import 'package:image/image.dart' as img;
 
@@ -35,6 +37,7 @@ class Pic3DGenerator {
     GeoPoint currentPosition,
     Size size, {
     List<List<GeoPoint>> nearbyRoads = const [],
+    NaviGuidanceInfo? guidanceInfo,
   }) {
     final painter = _MyPainter(
       projectCanvas: ThreeDProjectCanvas(
@@ -45,6 +48,7 @@ class Pic3DGenerator {
         nearbyRoads: nearbyRoads,
         screenSize: size,
       ),
+      guidanceInfo: guidanceInfo,
     );
 
     final recorder = PictureRecorder();
@@ -84,7 +88,11 @@ class Pic3DGenerator {
 
 class _MyPainter extends CustomPainter {
   final ThreeDProjectCanvas projectCanvas;
-  _MyPainter({required this.projectCanvas});
+  final NaviGuidanceInfo? guidanceInfo;
+  _MyPainter({
+    required this.projectCanvas,
+    this.guidanceInfo,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -125,7 +133,17 @@ class _MyPainter extends CustomPainter {
       ..isAntiAlias = true;
     projectCanvas.drawMarker(canvas, markerPaint);
 
-    // 4. Debug 序號文字
+    // 4. 導航指引卡片 (置於頂部，若有導航資訊則繪製)
+    if (guidanceInfo != null) {
+      NaviGuidancePainter.drawNaviGuidance(
+        canvas,
+        size,
+        guidanceInfo!,
+        isDarkTheme: true, // 3D HUD 固定為 Dark 配色
+      );
+    }
+
+    // 5. Debug 序號文字
     projectCanvas.drawDebugSeq(canvas);
 
     canvas.restore();

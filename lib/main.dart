@@ -95,6 +95,15 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
   bool _showBuildings = true;
   bool _showLanduse = true;
   bool _showRoadNames = true;
+  bool _showGuidance = true;
+
+  NaviGuidanceInfo get _mockGuidanceInfo => const NaviGuidanceInfo(
+        turnDistance: '70 公尺',
+        roadName: '大同路二段',
+        remainingTime: '17 分',
+        destinationDistance: '6.9公里',
+        eta: '13 : 28',
+      );
 
   // 匯出測試結果
   String _exportStats = '';
@@ -180,6 +189,7 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
       showBuildings: _showBuildings,
       showLanduse: _showLanduse,
       themeMode: _selectedTheme,
+      guidanceInfo: _showGuidance ? _mockGuidanceInfo : null,
     );
     topDownCanvas.paint(canvas, size);
     final picture = recorder.endRecording();
@@ -205,6 +215,7 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
       showBuildings: _showBuildings,
       showLanduse: _showLanduse,
       themeMode: _selectedTheme,
+      guidanceInfo: _showGuidance ? _mockGuidanceInfo : null,
     );
     return topDownCanvas.toSvg();
   }
@@ -487,6 +498,7 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
                         currentPosition: _lookAt,
                         nearbyRoads: _nearbyRoads,
                         size: const Size(360, 360),
+                        guidanceInfo: _showGuidance ? _mockGuidanceInfo : null,
                       )
                     : TopDownMapWidget(
                         currentPosition: _camera,
@@ -501,9 +513,18 @@ class _MapPreviewPageState extends State<MapPreviewPage> {
                         showLanduse: _showLanduse,
                         showRoadNames: _showRoadNames,
                         themeMode: _selectedTheme,
+                        guidanceInfo: _showGuidance ? _mockGuidanceInfo : null,
                       ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
+
+              // 導航指引 (HUD Overlay) 切換開關
+              FilterChip(
+                label: const Text('導航指引 (HUD Overlay)'),
+                selected: _showGuidance,
+                onSelected: (val) => setState(() => _showGuidance = val),
+              ),
+              const SizedBox(height: 12),
 
               // 3. 控制面板 (依視角顯示不同參數)
               if (_viewMode == ViewMode.topDown2d) ...[

@@ -345,4 +345,64 @@ void main() {
     expect(lightSvg, contains('fill="#F5F3EF"'));
     expect(lightSvg, contains('stroke="#FFFFFF"'));
   });
+
+  test('TopDownCanvas paints with NaviGuidanceInfo without error', () async {
+    final curPos = GeoPoint(25.033964, 121.564468);
+    final (tileData, _) = await RoadTileFetcher.fetchNearbyTileData(curPos.lat, curPos.lon);
+
+    const guidance = NaviGuidanceInfo(
+      turnDistance: '70 公尺',
+      roadName: '大同路二段',
+      remainingTime: '17 分',
+      destinationDistance: '6.9公里',
+      eta: '13 : 28',
+    );
+
+    final canvas = TopDownCanvas(
+      currentPosition: curPos,
+      lookAt: GeoPoint(25.035, 121.564),
+      polyline: [curPos, GeoPoint(25.035, 121.564)],
+      tileData: tileData,
+      screenSize: const Size(432, 272),
+      guidanceInfo: guidance,
+    );
+
+    final recorder = PictureRecorder();
+    final flutterCanvas = Canvas(recorder);
+    canvas.paint(flutterCanvas, const Size(432, 272));
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(432, 272);
+    expect(image.width, equals(432));
+    expect(image.height, equals(272));
+  });
+
+  test('TopDownCanvas paints with extra long road name without crashing or throwing', () async {
+    final curPos = GeoPoint(25.033964, 121.564468);
+    final (tileData, _) = await RoadTileFetcher.fetchNearbyTileData(curPos.lat, curPos.lon);
+
+    const longRoadGuidance = NaviGuidanceInfo(
+      turnDistance: '150 公尺',
+      roadName: '新北市汐止區大同路二段五百六十七巷八十九弄十二號特二號快速道路出口聯絡道',
+      remainingTime: '1 時 25 分',
+      destinationDistance: '45.2公里',
+      eta: '18 : 30',
+    );
+
+    final canvas = TopDownCanvas(
+      currentPosition: curPos,
+      lookAt: GeoPoint(25.035, 121.564),
+      polyline: [curPos, GeoPoint(25.035, 121.564)],
+      tileData: tileData,
+      screenSize: const Size(320, 240),
+      guidanceInfo: longRoadGuidance,
+    );
+
+    final recorder = PictureRecorder();
+    final flutterCanvas = Canvas(recorder);
+    canvas.paint(flutterCanvas, const Size(320, 240));
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(320, 240);
+    expect(image.width, equals(320));
+    expect(image.height, equals(240));
+  });
 }

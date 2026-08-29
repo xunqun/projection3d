@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'navi_guidance_info.dart';
 import 'projection3d.dart';
 import 'road_tile_fetcher.dart';
 import 'top_down_canvas.dart';
@@ -21,6 +22,7 @@ class TopDownMapWidget extends StatelessWidget {
   final bool showLanduse;
   final MapThemeMode themeMode;
   final TopDownMapTheme? customTheme;
+  final NaviGuidanceInfo? guidanceInfo;
 
   const TopDownMapWidget({
     super.key,
@@ -40,6 +42,7 @@ class TopDownMapWidget extends StatelessWidget {
     this.showLanduse = true,
     this.themeMode = MapThemeMode.dark,
     this.customTheme,
+    this.guidanceInfo,
   });
 
   @override
@@ -62,6 +65,7 @@ class TopDownMapWidget extends StatelessWidget {
         showLanduse: showLanduse,
         themeMode: themeMode,
         customTheme: customTheme,
+        guidanceInfo: guidanceInfo,
       ),
     );
 
