@@ -4,6 +4,9 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+export 'navi_guidance_info.dart';
+export 'navi_guidance_painter.dart';
+
 class GeoPoint {
   double lat = 0; // 緯度
   double lon = 0; // 經度
@@ -130,9 +133,8 @@ class ThreeDProjectCanvas {
       canvas.drawPath(path, arrowPaint);
     }
 
-    // 雙層箭頭：外層橘紅，內層溫暖白
-    drawSingleArrow(14.0, const Color(0xFFEA580C));
-    drawSingleArrow(10.0, const Color(0xFFFFFBF8));
+    // 紅色填滿箭頭
+    drawSingleArrow(14.0, const Color(0xFFEF4444));
   }
 
   void draw(Canvas canvas, Paint paint, {double? thicknessOverride}) {
@@ -578,9 +580,8 @@ class ThreeDProjectCanvas {
       );
     }
 
-    // 雙層繪製：外層亮橘紅，內層溫暖白
-    writeArrow(14.0, '#FF0000');
-    writeArrow(10.0, '#FF2222');
+    // 紅色填滿箭頭
+    writeArrow(14.0, '#EF4444');
   }
 
   /// 數字格式化：最多 2 位小數，避免 SVG 過於冗長

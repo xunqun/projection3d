@@ -3,6 +3,8 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:projection3d/navi_guidance_info.dart';
+import 'package:projection3d/navi_guidance_painter.dart';
 import 'package:projection3d/projection3d.dart';
 import 'package:image/image.dart' as img;
 
@@ -13,6 +15,7 @@ class Canvas3dWidget extends StatelessWidget {
   final GeoPoint currentPosition;
   final List<List<GeoPoint>> nearbyRoads;
   final Size size;
+  final NaviGuidanceInfo? guidanceInfo;
 
   const Canvas3dWidget({
     Key? key,
@@ -22,6 +25,7 @@ class Canvas3dWidget extends StatelessWidget {
     required this.currentPosition,
     this.nearbyRoads = const [],
     required this.size,
+    this.guidanceInfo,
   }) : super(key: key);
 
   @override
@@ -35,6 +39,7 @@ class Canvas3dWidget extends StatelessWidget {
         nearbyRoads: nearbyRoads,
         screenSize: size,
       ),
+      guidanceInfo: guidanceInfo,
     );
 
     return CustomPaint(size: size, painter: painter);
@@ -44,7 +49,12 @@ class Canvas3dWidget extends StatelessWidget {
 class _MyPainter extends CustomPainter {
   final ThreeDProjectCanvas projectCanvas;
   final void Function(Uint8List jpgBytes)? drawCallback;
-  _MyPainter({required this.projectCanvas, this.drawCallback});
+  final NaviGuidanceInfo? guidanceInfo;
+  _MyPainter({
+    required this.projectCanvas,
+    this.drawCallback,
+    this.guidanceInfo,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -81,7 +91,17 @@ class _MyPainter extends CustomPainter {
       ..style = PaintingStyle.fill;
     projectCanvas.drawMarker(canvas, markerPaint);
 
-    // 4. Debug 序號文字
+    // 4. 導航指引卡片 (置於頂部，若有導航資訊則繪製)
+    if (guidanceInfo != null) {
+      NaviGuidancePainter.drawNaviGuidance(
+        canvas,
+        size,
+        guidanceInfo!,
+        isDarkTheme: true,
+      );
+    }
+
+    // 5. Debug 序號文字
     projectCanvas.drawDebugSeq(canvas);
 
     canvas.restore();

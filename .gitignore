@@ -43,3 +43,9 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+.kotlin/
+android/.kotlin/
+
+# Large Map Assets
+assets/maps/*.mvta
+*.mbtiles

@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'navi_guidance_info.dart';
+import 'navi_guidance_painter.dart';
 import 'projection3d.dart';
 import 'package:image/image.dart' as img;
 
@@ -11,7 +13,8 @@ class Pic3DGenerator {
 
   void Function(Uint8List)? drawCallback;
 
-  /// JPEG quality (1-100) of the generated pictures. Null keeps the default.
+  /// JPEG quality (1-100) of the generated pictures. Null keeps the default
+  /// (100 at 432x272, 80 otherwise).
   int? jpegQuality;
 
   /// JPEG chroma subsampling of the generated pictures. Null keeps the
@@ -42,6 +45,7 @@ class Pic3DGenerator {
     GeoPoint currentPosition,
     Size size, {
     List<List<GeoPoint>> nearbyRoads = const [],
+    NaviGuidanceInfo? guidanceInfo,
   }) {
     final painter = _MyPainter(
       projectCanvas: ThreeDProjectCanvas(
@@ -52,6 +56,7 @@ class Pic3DGenerator {
         nearbyRoads: nearbyRoads,
         screenSize: size,
       ),
+      guidanceInfo: guidanceInfo,
     );
 
     final recorder = PictureRecorder();
@@ -67,6 +72,8 @@ class Pic3DGenerator {
         if (byteData == null) return;
         final jpgBytes = await painter.encodeJpgFromPng(
           byteData.buffer.asUint8List(),
+          width: size.width.toInt(),
+          height: size.height.toInt(),
           quality: jpegQuality,
           chroma: jpegChroma,
         );
@@ -91,7 +98,11 @@ class Pic3DGenerator {
 
 class _MyPainter extends CustomPainter {
   final ThreeDProjectCanvas projectCanvas;
-  _MyPainter({required this.projectCanvas});
+  final NaviGuidanceInfo? guidanceInfo;
+  _MyPainter({
+    required this.projectCanvas,
+    this.guidanceInfo,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -132,17 +143,31 @@ class _MyPainter extends CustomPainter {
       ..isAntiAlias = true;
     projectCanvas.drawMarker(canvas, markerPaint);
 
-    // 4. Debug 序號文字
+    // 4. 導航指引卡片 (置於頂部，若有導航資訊則繪製)
+    if (guidanceInfo != null) {
+      NaviGuidancePainter.drawNaviGuidance(
+        canvas,
+        size,
+        guidanceInfo!,
+        isDarkTheme: true, // 3D HUD 固定為 Dark 配色
+      );
+    }
+
+    // 5. Debug 序號文字
     projectCanvas.drawDebugSeq(canvas);
 
     canvas.restore();
   }
 
   Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes,
-      {int? quality, img.JpegChroma? chroma}) async {
+      {int? width, int? height, int? quality, img.JpegChroma? chroma}) async {
     final image = img.decodeImage(pngBytes)!;
+    // 當解析度為 432x272 時不壓縮 JPG 品質（品質設為 100）；
+    // 有設定 jpegQuality / jpegChroma 時以設定為準
+    final int defaultQuality = (width == 432 && height == 272) ? 100 : 80;
     return Uint8List.fromList(img.encodeJpg(image,
-        quality: quality ?? 100, chroma: chroma ?? img.JpegChroma.yuv444));
+        quality: quality ?? defaultQuality,
+        chroma: chroma ?? img.JpegChroma.yuv444));
   }
 
   @override

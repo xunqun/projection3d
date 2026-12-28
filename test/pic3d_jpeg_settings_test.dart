@@ -69,6 +69,13 @@ void main() {
     expect(h.lumaSampling, 0x11);
   });
 
+  test('without settings other sizes keep quality 80 and 4:4:4', () async {
+    // IJG scaling at quality 80: (16 * 40 + 50) ~/ 100 = 6.
+    final h = jpegHeader(await render(const Size(320, 240)));
+    expect(h.firstLumaQuant, 6);
+    expect(h.lumaSampling, 0x11);
+  });
+
   test('the quality and chroma settings are applied', () async {
     final g = Pic3DGenerator.get();
     g.jpegQuality = 60;
