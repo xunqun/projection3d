@@ -11,6 +11,13 @@ class Pic3DGenerator {
 
   void Function(Uint8List)? drawCallback;
 
+  /// JPEG quality (1-100) of the generated pictures. Null keeps the default.
+  int? jpegQuality;
+
+  /// JPEG chroma subsampling of the generated pictures. Null keeps the
+  /// default (4:4:4).
+  img.JpegChroma? jpegChroma;
+
   /// Broadcast stream — UI 元件可訂閱此 stream 取得最新圖片，
   /// 不影響 drawCallback（BLE 傳輸用）。
   final StreamController<Uint8List> _streamController =
@@ -58,7 +65,11 @@ class Pic3DGenerator {
     imgFuture.then((image) {
       image.toByteData(format: ImageByteFormat.png).then((byteData) async {
         if (byteData == null) return;
-        final jpgBytes = await painter.encodeJpgFromPng(byteData.buffer.asUint8List());
+        final jpgBytes = await painter.encodeJpgFromPng(
+          byteData.buffer.asUint8List(),
+          quality: jpegQuality,
+          chroma: jpegChroma,
+        );
 
         // 1. BLE callback（原有邏輯）
         drawCallback?.call(jpgBytes);
@@ -127,12 +138,11 @@ class _MyPainter extends CustomPainter {
     canvas.restore();
   }
 
-  Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes) async {
+  Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes,
+      {int? quality, img.JpegChroma? chroma}) async {
     final image = img.decodeImage(pngBytes)!;
-    // Quality 60 with 4:2:0 chroma keeps the picture several times smaller
-    // than the encoder default (quality 100, 4:4:4).
-    return Uint8List.fromList(
-        img.encodeJpg(image, quality: 60, chroma: img.JpegChroma.yuv420));
+    return Uint8List.fromList(img.encodeJpg(image,
+        quality: quality ?? 100, chroma: chroma ?? img.JpegChroma.yuv444));
   }
 
   @override
