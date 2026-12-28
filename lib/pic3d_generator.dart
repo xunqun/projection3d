@@ -129,7 +129,10 @@ class _MyPainter extends CustomPainter {
 
   Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes) async {
     final image = img.decodeImage(pngBytes)!;
-    return Uint8List.fromList(img.encodeJpg(image));
+    // Quality 60 with 4:2:0 chroma keeps the picture several times smaller
+    // than the encoder default (quality 100, 4:4:4).
+    return Uint8List.fromList(
+        img.encodeJpg(image, quality: 60, chroma: img.JpegChroma.yuv420));
   }
 
   @override
