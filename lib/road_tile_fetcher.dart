@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'offline_tile_archive.dart';
 import 'projection3d.dart';
+import 'tile_merge.dart';
 
 /// 圖資來源模式 (Tile Data Source Mode)
 enum TileSourceMode {
@@ -100,8 +101,8 @@ class RoadTileFetcher {
     offlineArchive = archive;
   }
 
-  // Memory cache for structured tile data: "$z/$x/$y" → MapTileData
-  static final Map<String, MapTileData> _tileDataCache = {};
+  // Memory cache for structured tile data: "$z/$x/$y" → _CachedTile (tracks canonical sourceKey for overzoom deduplication)
+  static final Map<String, _CachedTile> _tileDataCache = {};
   static final List<String> _cacheKeys = [];
   static const int _maxCacheSize = 50;
 
@@ -111,11 +112,11 @@ class RoadTileFetcher {
   /// For unit testing only. If set, this client will be used for HTTP requests.
   static http.Client? httpClientOverride;
 
-  static void _saveToCache(String key, MapTileData data) {
+  static void _saveToCache(String key, _CachedTile entry) {
     if (_tileDataCache.containsKey(key)) {
       _cacheKeys.remove(key);
     }
-    _tileDataCache[key] = data;
+    _tileDataCache[key] = entry;
     _cacheKeys.add(key);
     if (_cacheKeys.length > _maxCacheSize) {
       final oldest = _cacheKeys.removeAt(0);
@@ -166,9 +167,10 @@ class RoadTileFetcher {
       OfflineTileArchive? customArchive,
       bool forceRefresh = false}) async {
     final (tx, ty) = _latLonToTile(lat, lon, zoom);
-    final futures = <Future<MapTileData?>>[];
+    final futures = <Future<_CachedTile?>>[];
     final mode = sourceMode ?? defaultTileSourceMode;
     final archive = customArchive ?? offlineArchive;
+    final inFlightOffline = <String, Future<MapTileData?>>{};
 
     for (int dx = -1; dx <= 1; dx++) {
       for (int dy = -1; dy <= 1; dy++) {
@@ -180,6 +182,7 @@ class RoadTileFetcher {
           apiKey: apiKey,
           sourceMode: mode,
           archive: archive,
+          inFlightOffline: inFlightOffline,
           forceRefresh: forceRefresh,
         ));
       }
@@ -188,23 +191,65 @@ class RoadTileFetcher {
     final results = await Future.wait(futures);
     bool success = true;
     var mergedData = const MapTileData();
+    final seenSourceKeys = <String>{};
 
-    for (final data in results) {
-      if (data == null) {
+    for (final result in results) {
+      if (result == null) {
         success = false;
-      } else {
-        mergedData = mergedData.merge(data);
+      } else if (seenSourceKeys.add(result.sourceKey) && !result.data.isEmpty) {
+        mergedData = mergedData.merge(result.data);
       }
     }
     return (mergedData, success);
   }
 
-  static Future<MapTileData?> _fetchSingleTile(
+  static Future<MapTileData?> _loadOfflineTile(
+    OfflineTileArchive archive,
+    int z,
+    int tx,
+    int ty,
+    String tileKey,
+    Map<String, Future<MapTileData?>> inFlightOffline,
+    bool forceRefresh,
+  ) {
+    if (!forceRefresh) {
+      final cached = _tileDataCache[tileKey];
+      if (cached != null && cached.sourceKey == tileKey) {
+        _cacheKeys.remove(tileKey);
+        _cacheKeys.add(tileKey);
+        return Future<MapTileData?>.value(cached.data);
+      }
+    }
+
+    final existing = inFlightOffline[tileKey];
+    if (existing != null) return existing;
+
+    final future = () async {
+      try {
+        // 區域交界的圖磚可能同時存在於多個區域檔：全部讀出並合併（與檔案順序無關、重複只畫一次）
+        final variants = canonicalTileVariants(await archive.getTileVariants(z, tx, ty));
+        if (variants.isEmpty) return null;
+        final data = variants.length == 1
+            ? _parseMvt(variants.first, tx, ty, z)
+            : mergeTileSources([for (final v in variants) _parseMvt(v, tx, ty, z)]);
+        _saveToCache(tileKey, _CachedTile(tileKey, data));
+        return data;
+      } catch (e) {
+        print('RoadTileFetcher: failed reading $tileKey from Offline Archive: $e');
+        return null;
+      }
+    }();
+    inFlightOffline[tileKey] = future;
+    return future;
+  }
+
+  static Future<_CachedTile?> _fetchSingleTile(
       int tx, int ty, int z,
       {http.Client? client,
       String? apiKey,
       TileSourceMode sourceMode = TileSourceMode.hybrid,
       OfflineTileArchive? archive,
+      required Map<String, Future<MapTileData?>> inFlightOffline,
       bool forceRefresh = false}) async {
     final key = '$z/$tx/$ty';
 
@@ -217,53 +262,57 @@ class RoadTileFetcher {
 
     // 2. 若模式包含離線檢索 (hybrid 或 offlineOnly)，優先從本地離線圖磚庫查詢
     if (sourceMode != TileSourceMode.onlineHereOnly && archive != null) {
-      try {
-        // 2.1 精確圖磚查詢
-        var offlineBytes = await archive.getTile(z, tx, ty);
-        if (offlineBytes != null && offlineBytes.isNotEmpty) {
-          final data = _parseMvt(offlineBytes, tx, ty, z);
-          _saveToCache(key, data);
-          print('RoadTileFetcher: loaded $key from Offline Archive (${data.roads.length} roads)');
-          return data;
-        }
+      // 2.1 精確圖磚查詢
+      final exactData = await _loadOfflineTile(
+        archive,
+        z,
+        tx,
+        ty,
+        key,
+        inFlightOffline,
+        forceRefresh,
+      );
+      if (exactData != null) {
+        print('RoadTileFetcher: loaded $key from Offline Archive (${exactData.roads.length} roads)');
+        return _CachedTile(key, exactData);
+      }
 
-        // 2.2 超縮放查詢 (Overzooming): 當請求高 Zoom (如 16, 17) 但離線庫僅收錄至 Z15 時，自動向上檢索父圖磚向量資料
-        if (z > 14) {
-          for (int parentZ = z - 1; parentZ >= 14; parentZ--) {
-            final shift = z - parentZ;
-            final ptx = tx >> shift;
-            final pty = ty >> shift;
-            final parentKey = '$parentZ/$ptx/$pty';
+      // 2.2 超縮放查詢 (Overzooming): 當請求高 Zoom (如 16, 17) 但離線庫僅收錄至 Z14/Z15 時，
+      // 自動向上檢索父圖磚向量資料，並以父圖磚 key 作為 canonical sourceKey 以避免 3x3 重複合併
+      if (z > 14) {
+        for (int parentZ = z - 1; parentZ >= 14; parentZ--) {
+          final shift = z - parentZ;
+          final ptx = tx >> shift;
+          final pty = ty >> shift;
+          final parentKey = '$parentZ/$ptx/$pty';
 
-            if (_tileDataCache.containsKey(parentKey)) {
-              final parentData = _tileDataCache[parentKey]!;
-              _saveToCache(key, parentData);
-              return parentData;
-            }
-
-            final pBytes = await archive.getTile(parentZ, ptx, pty);
-            if (pBytes != null && pBytes.isNotEmpty) {
-              final parentData = _parseMvt(pBytes, ptx, pty, parentZ);
-              _saveToCache(parentKey, parentData);
-              _saveToCache(key, parentData);
-              print('RoadTileFetcher: loaded $key via Overzooming from $parentKey (${parentData.roads.length} roads)');
-              return parentData;
-            }
+          final parentData = await _loadOfflineTile(
+            archive,
+            parentZ,
+            ptx,
+            pty,
+            parentKey,
+            inFlightOffline,
+            forceRefresh,
+          );
+          if (parentData != null) {
+            final entry = _CachedTile(parentKey, parentData);
+            _saveToCache(key, entry);
+            print('RoadTileFetcher: loaded $key via Overzooming from $parentKey (${parentData.roads.length} roads)');
+            return entry;
           }
         }
-      } catch (e) {
-        print('RoadTileFetcher: failed reading $key from Offline Archive: $e');
       }
 
       // 若為 offlineOnly 且離線庫中無該圖磚，直接回傳空資料（不發送網路請求）
       if (sourceMode == TileSourceMode.offlineOnly) {
         print('RoadTileFetcher: $key not found in Offline Archive (offlineOnly mode)');
-        return const MapTileData();
+        return _CachedTile(key, const MapTileData());
       }
     } else if (sourceMode == TileSourceMode.offlineOnly) {
       // offlineOnly 但未設定離線圖資庫
       print('RoadTileFetcher: offlineOnly mode active but no Offline Archive configured');
-      return const MapTileData();
+      return _CachedTile(key, const MapTileData());
     }
 
     // 3. 檢查持久化本機檔案快取 (Persistent File Cache)
@@ -286,9 +335,10 @@ class RoadTileFetcher {
         if (age.inDays < 14) {
           final bodyBytes = await cacheFile.readAsBytes();
           final data = _parseMvt(bodyBytes, tx, ty, z);
-          _saveToCache(key, data);
+          final entry = _CachedTile(key, data);
+          _saveToCache(key, entry);
           print('RoadTileFetcher: loaded $key from persistent cache (age: ${age.inDays} days)');
-          return data;
+          return entry;
         } else {
           print('RoadTileFetcher: persistent cache expired for $key (${age.inDays} days old)');
         }
@@ -319,9 +369,10 @@ class RoadTileFetcher {
       }
       final bodyBytes = response.bodyBytes;
       final data = _parseMvt(bodyBytes, tx, ty, z);
+      final entry = _CachedTile(key, data);
 
       // 寫入記憶體與檔案快取
-      _saveToCache(key, data);
+      _saveToCache(key, entry);
       if (cacheFile != null) {
         try {
           await cacheFile.writeAsBytes(bodyBytes);
@@ -332,7 +383,7 @@ class RoadTileFetcher {
       }
 
       print('RoadTileFetcher: fetched ${data.roads.length} roads for tile $key from HERE API');
-      return data;
+      return entry;
     } catch (e) {
       print('RoadTileFetcher error for $key: $e');
       return null;
@@ -361,6 +412,46 @@ class RoadTileFetcher {
   }
 
   // ── Mapbox Vector Tile (protobuf) parser ─────────────────────────────────
+
+  static const List<String> _roadNameKeys = [
+    'name',
+    'name:ja',
+    'name:zh',
+    'name:zh-Hant',
+    'name:zh-TW',
+    'name_zh',
+    'name:nonlatin',
+    'name_int',
+    'name:en',
+    'name_en',
+    'name:latin',
+  ];
+
+  static const List<String> _featureNameKeys = [
+    'name',
+    'name:ja',
+    'name:zh',
+    'name:zh-Hant',
+    'name:zh-TW',
+    'name_zh',
+    'name:nonlatin',
+    'name:en',
+  ];
+
+  // 濾除不適宜行車之類別（HERE OMV + OpenMapTiles transportation.class）
+  static const Set<String> _nonDrivableKinds = {
+    'railway',
+    'ferry',
+    'runway',
+    'taxiway',
+    'pier',
+    'rail',
+    'transit',
+    'path',
+    'track',
+    'raceway',
+    'aerialway',
+  };
 
   static const List<String> _roadLayerNames = ['roads', 'transportation', 'transportation_name'];
   static const List<String> _waterLayerNames = ['water', 'waterway', 'ocean'];
@@ -462,31 +553,11 @@ class RoadTileFetcher {
         if (f.geomType != 2) continue; // LineString only
 
         final roadKind = _extractTag(f.tags, keys, values, ['kind', 'type', 'class']);
-        final roadName = _extractTag(f.tags, keys, values, [
-          'name:zh',
-          'name:zh-Hant',
-          'name:zh-TW',
-          'name_zh',
-          'name:nonlatin',
-          'name',
-          'name_int',
-          'name:en',
-          'name_en',
-          'name:latin',
-        ]);
+        final roadName = _extractTag(f.tags, keys, values, _roadNameKeys);
         final sortKeyVal = _extractTag(f.tags, keys, values, ['sort_key', 'layer', 'level']);
         final sortKey = sortKeyVal != null ? int.tryParse(sortKeyVal) ?? 0 : 0;
 
-        // 濾除不適宜行車之類別以減輕渲染負擔
-        const nonDrivableKinds = {
-          'railway',
-          'ferry',
-          'runway',
-          'taxiway',
-          'pier',
-        };
-
-        if (roadKind != null && nonDrivableKinds.contains(roadKind)) {
+        if (roadKind != null && _nonDrivableKinds.contains(roadKind)) {
           continue;
         }
 
@@ -507,15 +578,7 @@ class RoadTileFetcher {
     if (_waterLayerNames.contains(layerName)) {
       for (final f in features) {
         final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
-        final name = _extractTag(f.tags, keys, values, [
-          'name:zh',
-          'name:zh-Hant',
-          'name:zh-TW',
-          'name_zh',
-          'name:nonlatin',
-          'name',
-          'name:en',
-        ]);
+        final name = _extractTag(f.tags, keys, values, _featureNameKeys);
 
         if (f.geomType == 3) {
           // Polygon
@@ -535,15 +598,7 @@ class RoadTileFetcher {
       for (final f in features) {
         if (f.geomType != 3) continue; // Polygon only
         final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
-        final name = _extractTag(f.tags, keys, values, [
-          'name:zh',
-          'name:zh-Hant',
-          'name:zh-TW',
-          'name_zh',
-          'name:nonlatin',
-          'name',
-          'name:en',
-        ]);
+        final name = _extractTag(f.tags, keys, values, _featureNameKeys);
         final polys = _decodePolygons(f.geometry, tileX, tileY, z, extent, kind: kind, name: name);
         buildingPolygons.addAll(polys);
       }
@@ -555,15 +610,7 @@ class RoadTileFetcher {
       for (final f in features) {
         if (f.geomType != 3) continue; // Polygon only
         final kind = _extractTag(f.tags, keys, values, ['kind', 'type']);
-        final name = _extractTag(f.tags, keys, values, [
-          'name:zh',
-          'name:zh-Hant',
-          'name:zh-TW',
-          'name_zh',
-          'name:nonlatin',
-          'name',
-          'name:en',
-        ]);
+        final name = _extractTag(f.tags, keys, values, _featureNameKeys);
         final polys = _decodePolygons(f.geometry, tileX, tileY, z, extent, kind: kind, name: name);
         landusePolygons.addAll(polys);
       }
@@ -573,7 +620,7 @@ class RoadTileFetcher {
 
   static String? _extractTag(
       List<int> tags, List<String> keys, List<dynamic> values, List<String> targetKeys) {
-    // 依據 targetKeys 的優先順序（例如優先取 name:zh，次之取 name，最後才是 name:en）
+    // 依據 targetKeys 的優先順序（例如優先取本地 name / name:ja，次之取中文標籤，最後為英文）
     for (final targetKey in targetKeys) {
       for (int i = 0; i < tags.length - 1; i += 2) {
         final keyIdx = tags[i];
@@ -763,6 +810,12 @@ class RoadTileFetcher {
 
   /// dart:math 不含雙曲函數，手動實作 sinh
   static double _sinh(double x) => (exp(x) - exp(-x)) / 2.0;
+}
+
+class _CachedTile {
+  final String sourceKey;
+  final MapTileData data;
+  const _CachedTile(this.sourceKey, this.data);
 }
 
 class _RawFeature {
