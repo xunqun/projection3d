@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -511,6 +512,46 @@ void main() {
     });
   });
 
+  group('swapping the archive while a tile is being read', () {
+    test('a read that started before the swap is not cached', () async {
+      final oldRoad = _road([(100, 100), (900, 100)], name: '旧道');
+      final newRoad = _road([(100, 500), (900, 500)], name: '新道');
+      final oldFile = await region('old', {
+        '$z/$tx/$ty': _tile(roads: [oldRoad])
+      });
+      final newFile = await region('new', {
+        '$z/$tx/$ty': _tile(roads: [newRoad])
+      });
+      addTearDown(() async {
+        await oldFile.close();
+        await newFile.close();
+      });
+
+      final gate = Completer<void>();
+      final slowOld = _GatedArchive(oldFile, gate.future);
+      RoadTileFetcher.setOfflineArchive(slowOld);
+
+      // a read from the old files is in flight ...
+      final inFlight = RoadTileFetcher.fetchNearbyTileData(35.69, 139.75,
+          zoom: 14, sourceMode: TileSourceMode.offlineOnly);
+      await Future<void>.delayed(Duration.zero);
+      expect(slowOld.waiting, isTrue, reason: 'the read must be in flight');
+
+      // ... while the files are swapped (what the map store does on import, delete and reload)
+      RoadTileFetcher.setOfflineArchive(newFile);
+      RoadTileFetcher.clearMemoryCache();
+      gate.complete();
+      final stale = await inFlight;
+      expect(stale.$1.roads.map((r) => r.name), contains('旧道'),
+          reason: 'its own caller still gets what it read');
+
+      // the next draw uses the new files and must not see the old tile from the cache
+      final fresh = await RoadTileFetcher.fetchNearbyTileData(35.69, 139.75,
+          zoom: 14, sourceMode: TileSourceMode.offlineOnly);
+      expect(fresh.$1.roads.map((r) => r.name).toList(), equals(['新道']));
+    });
+  });
+
   group('mergeTileSources', () {
     test('a single source is returned unchanged, none gives an empty tile', () {
       const empty = MapTileData();
@@ -554,6 +595,36 @@ class _CountingArchive implements OfflineTileArchive {
   @override
   Future<List<Uint8List>> getTileVariants(int z, int x, int y) {
     if (inner.containsTile(z, x, y)) variantCalls++;
+    return inner.getTileVariants(z, x, y);
+  }
+
+  @override
+  bool containsTile(int z, int x, int y) => inner.containsTile(z, x, y);
+
+  @override
+  int get tileCount => inner.tileCount;
+
+  @override
+  List<String> get allTileKeys => inner.allTileKeys;
+
+  @override
+  Future<void> close() => inner.close();
+}
+
+/// Holds every tile read until [gate] completes (a read that is still running during a swap).
+class _GatedArchive implements OfflineTileArchive {
+  final OfflineTileArchive inner;
+  final Future<void> gate;
+  bool waiting = false;
+  _GatedArchive(this.inner, this.gate);
+
+  @override
+  Future<Uint8List?> getTile(int z, int x, int y) => inner.getTile(z, x, y);
+
+  @override
+  Future<List<Uint8List>> getTileVariants(int z, int x, int y) async {
+    waiting = true;
+    await gate;
     return inner.getTileVariants(z, x, y);
   }
 

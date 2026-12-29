@@ -99,7 +99,14 @@ class RoadTileFetcher {
   /// 設定本地離線向量圖磚庫實例
   static void setOfflineArchive(OfflineTileArchive? archive) {
     offlineArchive = archive;
+    _cacheGeneration++;
   }
+
+  /// Bumped whenever the archive in use changes or the memory cache is cleared. A tile read that
+  /// started under an older generation (for example while the installed map files were being
+  /// swapped) may still return its result to its caller, but it is not stored in the cache: the
+  /// data may come from files that are no longer in use.
+  static int _cacheGeneration = 0;
 
   // Memory cache for structured tile data: "$z/$x/$y" → _CachedTile (tracks canonical sourceKey for overzoom deduplication)
   static final Map<String, _CachedTile> _tileDataCache = {};
@@ -112,7 +119,8 @@ class RoadTileFetcher {
   /// For unit testing only. If set, this client will be used for HTTP requests.
   static http.Client? httpClientOverride;
 
-  static void _saveToCache(String key, _CachedTile entry) {
+  static void _saveToCache(String key, _CachedTile entry, [int? generation]) {
+    if (generation != null && generation != _cacheGeneration) return;
     if (_tileDataCache.containsKey(key)) {
       _cacheKeys.remove(key);
     }
@@ -125,6 +133,7 @@ class RoadTileFetcher {
   }
 
   static void clearMemoryCache() {
+    _cacheGeneration++;
     _tileDataCache.clear();
     _cacheKeys.clear();
   }
@@ -171,6 +180,7 @@ class RoadTileFetcher {
     final mode = sourceMode ?? defaultTileSourceMode;
     final archive = customArchive ?? offlineArchive;
     final inFlightOffline = <String, Future<MapTileData?>>{};
+    final generation = _cacheGeneration;
 
     for (int dx = -1; dx <= 1; dx++) {
       for (int dy = -1; dy <= 1; dy++) {
@@ -183,6 +193,7 @@ class RoadTileFetcher {
           sourceMode: mode,
           archive: archive,
           inFlightOffline: inFlightOffline,
+          generation: generation,
           forceRefresh: forceRefresh,
         ));
       }
@@ -211,6 +222,7 @@ class RoadTileFetcher {
     String tileKey,
     Map<String, Future<MapTileData?>> inFlightOffline,
     bool forceRefresh,
+    int generation,
   ) {
     if (!forceRefresh) {
       final cached = _tileDataCache[tileKey];
@@ -232,7 +244,7 @@ class RoadTileFetcher {
         final data = variants.length == 1
             ? _parseMvt(variants.first, tx, ty, z)
             : mergeTileSources([for (final v in variants) _parseMvt(v, tx, ty, z)]);
-        _saveToCache(tileKey, _CachedTile(tileKey, data));
+        _saveToCache(tileKey, _CachedTile(tileKey, data), generation);
         return data;
       } catch (e) {
         print('RoadTileFetcher: failed reading $tileKey from Offline Archive: $e');
@@ -250,6 +262,7 @@ class RoadTileFetcher {
       TileSourceMode sourceMode = TileSourceMode.hybrid,
       OfflineTileArchive? archive,
       required Map<String, Future<MapTileData?>> inFlightOffline,
+      required int generation,
       bool forceRefresh = false}) async {
     final key = '$z/$tx/$ty';
 
@@ -271,6 +284,7 @@ class RoadTileFetcher {
         key,
         inFlightOffline,
         forceRefresh,
+        generation,
       );
       if (exactData != null) {
         print('RoadTileFetcher: loaded $key from Offline Archive (${exactData.roads.length} roads)');
@@ -294,10 +308,11 @@ class RoadTileFetcher {
             parentKey,
             inFlightOffline,
             forceRefresh,
+            generation,
           );
           if (parentData != null) {
             final entry = _CachedTile(parentKey, parentData);
-            _saveToCache(key, entry);
+            _saveToCache(key, entry, generation);
             print('RoadTileFetcher: loaded $key via Overzooming from $parentKey (${parentData.roads.length} roads)');
             return entry;
           }
@@ -336,7 +351,7 @@ class RoadTileFetcher {
           final bodyBytes = await cacheFile.readAsBytes();
           final data = _parseMvt(bodyBytes, tx, ty, z);
           final entry = _CachedTile(key, data);
-          _saveToCache(key, entry);
+          _saveToCache(key, entry, generation);
           print('RoadTileFetcher: loaded $key from persistent cache (age: ${age.inDays} days)');
           return entry;
         } else {
@@ -372,7 +387,7 @@ class RoadTileFetcher {
       final entry = _CachedTile(key, data);
 
       // 寫入記憶體與檔案快取
-      _saveToCache(key, entry);
+      _saveToCache(key, entry, generation);
       if (cacheFile != null) {
         try {
           await cacheFile.writeAsBytes(bodyBytes);
