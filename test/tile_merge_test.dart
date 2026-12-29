@@ -408,6 +408,61 @@ void main() {
       expect(data.roads.where((r) => r.name == 'A'), hasLength(2));
     });
 
+    test(
+        'the same road simplified one tile unit apart in the two files is drawn once',
+        () async {
+      // Each file simplifies its own geometry, so a shared road can differ by one
+      // tile unit (about 0.6 m at z14).
+      final west = await region('west', {
+        '$z/$tx/$ty': _tile(roads: [
+          _road([(100, 100), (500, 100), (900, 100)], name: '県道')
+        ]),
+      });
+      final east = await region('east', {
+        '$z/$tx/$ty': _tile(roads: [
+          _road([(101, 101), (501, 99), (901, 100)], name: '県道')
+        ]),
+      });
+      addTearDown(() async {
+        await west.close();
+        await east.close();
+      });
+
+      final data = await fetch([west, east]);
+      expect(data.roads.where((r) => r.name == '県道'), hasLength(1));
+    });
+
+    test(
+        'a parallel road a few metres away and a short stub on a long road are kept',
+        () async {
+      final west = await region('west', {
+        '$z/$tx/$ty': _tile(roads: [
+          _road([(100, 100), (900, 100)], name: '県道'),
+        ]),
+      });
+      final east = await region('east', {
+        '$z/$tx/$ty': _tile(roads: [
+          // 10 tile units (about 6 m) away: a separate carriageway, not the same road
+          _road([(100, 110), (900, 110)], name: '県道'),
+          // tiny segment whose midpoint sits on the long road's midpoint
+          _road([(498, 100), (502, 100)], name: '県道'),
+        ]),
+      });
+      addTearDown(() async {
+        await west.close();
+        await east.close();
+      });
+
+      final data = await fetch([west, east]);
+      // the parallel road is kept whole, the stub lies on the long road and is not a new road
+      expect(data.roads.where((r) => r.name == '県道').length,
+          greaterThanOrEqualTo(2));
+      final long = data.roads.where((r) =>
+          r.points.length == 2 &&
+          (r.points.last.lon - r.points.first.lon).abs() > 0.001);
+      expect(long.length, equals(2), reason: 'both long roads stay');
+    });
+
     test('identical tiles in two files merge to a single copy', () async {
       final tile = _tile(roads: [shared, onlyWest]);
       final a = await region('a', {'$z/$tx/$ty': tile});
