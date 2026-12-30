@@ -13,6 +13,14 @@ class Pic3DGenerator {
 
   void Function(Uint8List)? drawCallback;
 
+  /// JPEG quality (1-100) of the generated pictures. Null keeps the default
+  /// (100 at 432x272, 80 otherwise).
+  int? jpegQuality;
+
+  /// JPEG chroma subsampling of the generated pictures. Null keeps the
+  /// default (4:4:4).
+  img.JpegChroma? jpegChroma;
+
   /// Broadcast stream — UI 元件可訂閱此 stream 取得最新圖片，
   /// 不影響 drawCallback（BLE 傳輸用）。
   final StreamController<Uint8List> _streamController =
@@ -66,6 +74,8 @@ class Pic3DGenerator {
           byteData.buffer.asUint8List(),
           width: size.width.toInt(),
           height: size.height.toInt(),
+          quality: jpegQuality,
+          chroma: jpegChroma,
         );
 
         // 1. BLE callback（原有邏輯）
@@ -149,11 +159,15 @@ class _MyPainter extends CustomPainter {
     canvas.restore();
   }
 
-  Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes, {int? width, int? height}) async {
+  Future<Uint8List> encodeJpgFromPng(Uint8List pngBytes,
+      {int? width, int? height, int? quality, img.JpegChroma? chroma}) async {
     final image = img.decodeImage(pngBytes)!;
-    // 當解析度為 432x272 時不壓縮 JPG 品質（品質設為 100）
-    final int quality = (width == 432 && height == 272) ? 100 : 80;
-    return Uint8List.fromList(img.encodeJpg(image, quality: quality));
+    // 當解析度為 432x272 時不壓縮 JPG 品質（品質設為 100）；
+    // 有設定 jpegQuality / jpegChroma 時以設定為準
+    final int defaultQuality = (width == 432 && height == 272) ? 100 : 80;
+    return Uint8List.fromList(img.encodeJpg(image,
+        quality: quality ?? defaultQuality,
+        chroma: chroma ?? img.JpegChroma.yuv444));
   }
 
   @override
